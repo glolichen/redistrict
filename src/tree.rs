@@ -19,6 +19,7 @@ pub struct TreeWork {
     order: Vec<u32>,
     parent: Vec<u32>,
     subpop: Vec<u64>,
+    subhome: Vec<u32>,
     cuts: Vec<(u32, bool)>,
     in_sub: Vec<bool>,
 }
@@ -46,6 +47,7 @@ impl TreeWork {
             order: Vec::new(),
             parent: Vec::new(),
             subpop: Vec::new(),
+            subhome: Vec::new(),
             cuts: Vec::new(),
             in_sub: Vec::new(),
         }
@@ -59,6 +61,10 @@ impl TreeWork {
     /// The first tree with a usable edge decides the cut: one of its usable
     /// edges at random, or with `aim` the one that brings the first part's
     /// population closest to that number.
+    ///
+    /// With `home` above zero, the first `home` of `nodes` are the first
+    /// part's present members, and it must keep more than half of them. That
+    /// rules out a cut which only hands the two parts each other's ground.
     ///
     /// `county_bias` in `[0, 1]` is the chance that an edge crossing a county
     /// line is held back until every other edge has been offered to the tree.
@@ -74,6 +80,7 @@ impl TreeWork {
         county_bias: f64,
         max_tries: usize,
         aim: Option<u64>,
+        home: usize,
         rng: &mut Rng,
     ) -> Option<(Vec<u32>, Vec<u32>)> {
         let n = nodes.len();
@@ -106,13 +113,29 @@ impl TreeWork {
             }
             self.root_tree(g, nodes, rng.below(n) as u32);
             self.cuts.clear();
+            if home > 0 {
+                // How many of the first part's members each subtree holds.
+                self.subhome.clear();
+                self.subhome.extend((0..n).map(|i| (i < home) as u32));
+                for &v in self.order[1..].iter().rev() {
+                    self.subhome[self.parent[v as usize] as usize] += self.subhome[v as usize];
+                }
+            }
             for &v in &self.order[1..] {
                 let s = self.subpop[v as usize];
                 let r = total - s;
-                if within(first, s) && within(second, r) {
+                let kept = if home > 0 {
+                    self.subhome[v as usize] as usize
+                } else {
+                    0
+                };
+                if within(first, s) && within(second, r) && 2 * kept >= home + (home > 0) as usize {
                     self.cuts.push((v, true));
                 }
-                if within(second, s) && within(first, r) {
+                if within(second, s)
+                    && within(first, r)
+                    && 2 * (home - kept) >= home + (home > 0) as usize
+                {
                     self.cuts.push((v, false));
                 }
             }
