@@ -257,6 +257,23 @@ impl Mover {
                 return Ok(plan);
             }
         }
+        // Last resort: a plan at a looser tolerance, doubling until one can
+        // be built, then tightened pair by pair.
+        let mut loose = tol * 2.0;
+        'attempt: for _ in 0..LOOSE_ATTEMPTS {
+            let plan = loop {
+                if loose > LOOSEST {
+                    break 'attempt;
+                }
+                if let Some(plan) = self.seed_sturdy(g, k, loose, county_bias, rng) {
+                    break plan;
+                }
+                loose *= 2.0;
+            };
+            if let Some(plan) = self.tighten(g, plan, tol, county_bias, rng) {
+                return Ok(plan);
+            }
+        }
         // The limit as a percentage without rounding noise: 0.0035 is "0.35".
         let percent = format!("{:.3}", tol * 100.0);
         let percent = percent.trim_end_matches('0').trim_end_matches('.');
@@ -300,6 +317,106 @@ impl Mover {
             return None;
         }
         Some(Plan::from_assignment(g, k, job.assign, &mut self.stat))
+    }
+
+    /// Bring every district of `plan` within `tol` of equal population by
+    /// redrawing neighbouring pairs, or `None` if that stops helping.
+    ///
+    /// Each pass takes the neighbouring pairs, most unequal first, and cuts
+    /// each merged pair again as evenly as a tree allows. A cut is kept only
+    /// if it leaves the two closer in population than they were, so an
+    /// excess spreads from district to district towards those with room for
+    /// it, and districts already in range make room by evening out among
+    /// themselves. A pair that can both be in range must end in range.
+    ///
+    /// Every kept cut lowers the sum of squared errors, so the plan cannot
+    /// go round in circles. The work stops when a run of passes has not
+    /// reduced the population still out of range.
+    pub fn tighten(
+        &mut self,
+        g: &Graph,
+        mut plan: Plan,
+        tol: f64,
+        county_bias: f64,
+        rng: &mut Rng,
+    ) -> Option<Plan> {
+        let k = plan.k;
+        let (lo, hi) = pop_bounds(g, k, tol);
+        // People a district is outside the range by.
+        let excess = |pop: u64| lo.saturating_sub(pop) + pop.saturating_sub(hi);
+        let mut pairs: Vec<(u64, u16, u16)> = Vec::new();
+        let mut touched = vec![false; k];
+        let (mut least, mut stale) = (u64::MAX, 0);
+        for _ in 0..TIGHTEN_PASSES {
+            let left: u64 = plan.stats.iter().map(|s| excess(s.pop)).sum();
+            if left == 0 {
+                return Some(plan);
+            }
+            if left < least {
+                (least, stale) = (left, 0);
+            } else {
+                stale += 1;
+                if stale == TIGHTEN_STALE {
+                    return None;
+                }
+            }
+            pairs.clear();
+            for &(u, v) in &g.edges {
+                let (a, b) = (plan.assign[u as usize], plan.assign[v as usize]);
+                let gap = plan.stats[a as usize]
+                    .pop
+                    .abs_diff(plan.stats[b as usize].pop);
+                // A gap of one person cannot be narrowed.
+                if a != b && gap >= 2 {
+                    pairs.push((gap, a.min(b), a.max(b)));
+                }
+            }
+            pairs.sort_unstable_by(|x, y| y.0.cmp(&x.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
+            pairs.dedup();
+            touched.fill(false);
+            for &(gap, a, b) in &pairs {
+                let (a, b) = (a as usize, b as usize);
+                // A district already redrawn in this pass has new numbers.
+                if touched[a] || touched[b] {
+                    continue;
+                }
+                let both = plan.stats[a].pop + plan.stats[b].pop;
+                // Populations that leave the two closer together than now.
+                let mut window = ((both - gap + 1).div_ceil(2), (both + gap - 1) / 2);
+                if 2 * lo <= both && both <= 2 * hi {
+                    window = (window.0.max(lo), window.1.min(hi));
+                }
+                self.region.clear();
+                self.region.extend_from_slice(&plan.members[a]);
+                self.region.extend_from_slice(&plan.members[b]);
+                // More trees the longer nothing has helped.
+                let trees = TIGHTEN_TREES << stale.min(2);
+                let cut = self.tree.split(
+                    g,
+                    &self.region,
+                    window,
+                    window,
+                    county_bias,
+                    trees,
+                    Some(both / 2),
+                    rng,
+                );
+                let Some((x, y)) = cut else { continue };
+                let stats_a = self.stat.compute(g, &x);
+                let stats_b = self.stat.compute(g, &y);
+                plan.apply(Proposal {
+                    a,
+                    b,
+                    nodes_a: x,
+                    nodes_b: y,
+                    stats_a,
+                    stats_b,
+                });
+                touched[a] = true;
+                touched[b] = true;
+            }
+        }
+        None
     }
 
     /// Cut `nodes` into `j` districts labelled from `label`. False if it
@@ -355,7 +472,17 @@ impl Mover {
 /// may be off by together. Below 1 so that a cut always has room left.
 const STURDY_SHARE: f64 = 0.6;
 /// Times `seed` starts the careful method over before giving up.
-const STURDY_ATTEMPTS: usize = 6;
+const STURDY_ATTEMPTS: usize = 1;
+/// Times `seed` builds a looser plan and tightens it before giving up.
+const LOOSE_ATTEMPTS: usize = 4;
+/// The loosest tolerance a plan is built at before tightening.
+const LOOSEST: f64 = 0.5;
+/// `tighten`: spanning trees drawn for one pair.
+const TIGHTEN_TREES: usize = 30;
+/// Passes over the pairs at most.
+const TIGHTEN_PASSES: usize = 2000;
+/// Passes in a row that may leave as many people out of range as before.
+const TIGHTEN_STALE: usize = 5;
 /// Spanning trees drawn for one cut.
 const STURDY_TREES: usize = 400;
 /// Times a region is cut again after one of its halves could not be finished.

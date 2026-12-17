@@ -71,6 +71,27 @@ fn sturdy_seeds_are_legal_at_tight_tolerance() {
     );
 }
 
+/// A plan built at a loose tolerance can be tightened to a strict one, and
+/// what comes back is a legal plan at the strict tolerance.
+#[test]
+fn loose_plans_tighten_to_a_strict_tolerance() {
+    let g = Graph::grid(60, 40, 5, 3);
+    let mut mover = Mover::new(&g);
+    for (k, s) in [(6, 1), (24, 2), (40, 3)] {
+        let mut rng = Rng::new(s, 0);
+        let loose = mover.seed(&g, k, 0.08, 0.0, &mut rng).unwrap();
+        let (lo, hi) = pop_bounds(&g, k, 0.005);
+        assert!(
+            loose.check(&g, lo, hi).is_err(),
+            "the loose plan should need tightening"
+        );
+        let tight = mover
+            .tighten(&g, loose, 0.005, 0.0, &mut rng)
+            .unwrap_or_else(|| panic!("could not tighten {k} districts"));
+        tight.check(&g, lo, hi).unwrap();
+    }
+}
+
 #[test]
 fn recombinations_and_flips_keep_plans_legal() {
     let g = Graph::grid(20, 20, 5, 2);
