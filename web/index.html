@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Redistrict</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <h1 class="unseen">Redistrict</h1>
+
+  <main>
+    <form id="controls" novalidate>
+      <fieldset>
+        <legend>Map</legend>
+        <label>State <select id="state"></select></label>
+        <label for="districts"><span>Districts
+          <span class="help">
+            <button type="button" aria-label="How many seats this state's chambers have" aria-describedby="districts-help">?</button>
+            <span id="districts-help" role="tooltip"></span>
+          </span></span>
+          <input id="districts" type="number" min="2" max="400" step="1" required></label>
+        <label title="How far a district's population may be from equal. Dave's Redistricting flags plans whose largest and smallest districts differ by more than 0.75%; 0.35 stays under that.">Population within ±%
+          <input id="tol" type="number" min="0.05" max="20" step="0.05" value="0.35" required></label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Partisan goal
+          <span class="help">
+            <button type="button" aria-label="How the seat goals fit together" aria-describedby="seats-help">?</button>
+            <span id="seats-help" role="tooltip">
+              <span><b>Democratic safe seats:</b> Seats Democrats must win. The unsafe seats penalty pushes each one to the safe-seat margin.</span>
+              <span><b>Competitive seats:</b> On top of those, seats to bring within “Competitive under”. Either party may win them, and they are not asked to be safe.</span>
+              <span><b>Republican safe seats:</b> The rest: districts minus the two numbers above.</span>
+              <span><b>Competitive under:</b> Only says what counts as competitive. It never changes how many safe seats are asked for.</span>
+              <span>With Democratic safe seats empty, no seat is promised to either party.</span>
+              <span><b>One seat far weaker than the rest?</b> The unsafe seats penalty can leave a single seat well short so that the others are safe. Set Competitive seats to 0 and the competitive miss penalty to 10: very weak seats are then charged twice. This works better than changing the penalty shape.</span>
+            </span>
+          </span>
+        </legend>
+        <label title="The election the search scores against. Changing it after a search recounts the plan on show under the new election straight away, without redrawing it; run the search again to draw a plan for it.">Election <select id="election"></select></label>
+        <label title="The plan must have this many seats that Democrats win in the chosen election; the unsafe seats penalty pushes them to be safe. Leave empty for no requirement. Republican safe seats are the districts left after these and any competitive seats.">Democratic safe seats
+          <input id="target" type="number" min="0" step="1" placeholder="any"></label>
+        <label title="The lead, in points, a seat needs to count as safe (10 means 55% to 45%). Seats short of it are charged by the unsafe seats penalty. The map uses its darkest shade at twice this lead, the middle shade at this lead, and the lightest below it.">Safe-seat margin, points
+          <input id="margin" type="number" min="0" max="99" step="0.5" value="10" required></label>
+        <label title="Aim for this many seats won by less than the lead below, by either party. This is a goal, not a requirement: how hard the search works for it is set by the competitive miss penalty. These seats are not asked to be safe. Leave empty for no goal. Entering 0 pushes every seat out of the competitive range, which stops the search leaving one seat very weak to make the others safe.">Competitive seats
+          <input id="competitive-seats" type="number" min="0" step="1" placeholder="any"></label>
+        <label title="Seats won by less than this many points are competitive: grey on the map and in the counts. With a number in Competitive seats, it is also the range those seats are pulled into and all others pushed out of. It never changes how many safe seats are asked for.">Competitive under, points
+          <input id="competitive" type="number" min="0" max="99" step="0.5" value="5" placeholder="off"></label>
+        <p id="split" class="hint"></p>
+      </fieldset>
+
+      <fieldset>
+        <legend>Weights</legend>
+        <p class="hint">How much each goal counts. 0 ignores it.</p>
+        <div id="weights"></div>
+        <label title="How the unsafe seats penalty grows as a seat falls further short of the safe-seat margin. Linear: every point short costs the same. Linear + quadratic: a tied seat costs twice as much per point as one just short. Quadratic: almost nothing just short of the margin, rising to the linear cost at a tied seat. Exponential: like linear just short, about three times it at a tied seat.">Unsafe penalty shape
+          <select id="unsafe-shape">
+            <option value="linear">Linear</option>
+            <option value="linear_quadratic">Linear + quadratic</option>
+            <option value="quadratic">Quadratic</option>
+            <option value="exponential">Exponential</option>
+          </select></label>
+        <details>
+          <summary>More goals</summary>
+          <div id="more-weights"></div>
+        </details>
+        <label title="From 0 to 1: how strongly new district lines are drawn along county lines in the first place. Works together with the county splits weight.">County-line bias, 0 to 1
+          <input id="bias" type="number" min="0" max="1" step="0.05" value="0" required></label>
+      </fieldset>
+
+      <fieldset>
+        <legend>Search</legend>
+        <label title="Steps each chain takes. More steps find better plans and take longer.">Steps
+          <input id="steps" type="number" min="100" max="10000000" step="100" value="20000" required></label>
+        <label title="Independent searches from different starting plans, each on its own processor core.">Chains
+          <input id="chains" type="number" min="1" max="32" step="1" required></label>
+        <label title="The same seed and settings always give the same plans.">Seed
+          <input id="seed" type="number" min="0" max="4294967295" step="1" value="1" required></label>
+        <details>
+          <summary>Advanced</summary>
+          <label>Method
+            <select id="strategy">
+              <option value="anneal">Annealing</option>
+              <option value="bursts">Short bursts</option>
+            </select></label>
+          <label title="Annealing: how strict the search is about accepting worse plans, at the start. Lower explores more.">Strictness at start
+            <input id="beta0" type="number" min="0" step="0.1" value="0.5" required></label>
+          <label title="Annealing: strictness by the end of the run.">Strictness at end
+            <input id="beta1" type="number" min="0" step="1" value="20" required></label>
+          <label title="Short bursts: steps per burst.">Burst length
+            <input id="burst" type="number" min="1" max="1000" step="1" value="10" required></label>
+          <label title="After the main search, this many attempts to improve the plan by moving single precincts across a line.">Finishing moves
+            <input id="polish" type="number" min="0" max="10000000" step="100" value="0" required></label>
+        </details>
+      </fieldset>
+
+      <div class="actions">
+        <button id="run" type="submit" class="primary" disabled>Run search</button>
+        <button id="stop" type="button" disabled>Stop</button>
+      </div>
+    </form>
+
+    <section id="stage">
+      <div id="map-wrap">
+        <canvas id="map" role="img" aria-label="Map of the districts. The table beside it lists every district."></canvas>
+        <div id="tip" hidden></div>
+        <div id="layers">
+          <label><input id="show-names" type="checkbox" checked> Place names</label>
+          <label title="Interstates and other motorways; U.S. and state routes join them as you zoom in."><input id="show-roads" type="checkbox"> Highways</label>
+          <label title="Drawn once you zoom in far enough to tell them apart."><input id="show-units" type="checkbox" checked> <span id="units-label">Precinct lines</span></label>
+        </div>
+        <div id="zoom">
+          <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+          <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+          <button type="button" id="zoom-fit" aria-label="Show the whole state">⤢</button>
+        </div>
+      </div>
+      <div id="legend" aria-label="Map colours: which party leads each district, and by how much"></div>
+    </section>
+
+    <section id="results" aria-live="polite">
+      <p id="status">Loading…</p>
+      <div id="progress" hidden><div></div></div>
+      <div id="outcome" hidden>
+        <p id="headline"></p>
+        <p id="viewing" class="note" hidden></p>
+        <p id="breakdown"></p>
+        <div id="chain-list" role="radiogroup" aria-label="Which chain's plan to show"></div>
+        <button id="download" type="button">Download plan (CSV)</button>
+        <p id="download-note" class="hint"></p>
+        <h2>Districts</h2>
+        <table id="district-table">
+          <thead><tr><th>District</th><th class="num">People</th><th class="num" title="Difference from an equal share of the population">From equal</th><th class="num" title="The winning party's lead in the two-party vote, in points">Margin</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <p id="range" class="hint"></p>
+        <h2>Scores</h2>
+        <table id="metrics">
+          <thead><tr><th>Goal</th><th class="num">Value</th><th class="num" title="The average for plans drawn with no goal at all">Typical</th><th class="num" title="How many standard deviations better than typical. Weights multiply this.">SD better</th><th class="num">Weight</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    The search runs entirely in your browser: nothing you enter or draw is sent anywhere.
+    Precinct shapes, population and election results as packaged by
+    <a href="https://github.com/dra2020/vtd_data">Dave's Redistricting</a>
+    (<a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>), from the U.S. Census Bureau, the
+    <a href="https://election.lab.ufl.edu/precinct-data/">Voting and Election Science Team</a> and
+    <a href="https://redistrictingdatahub.org/">Redistricting Data Hub</a>.
+  </footer>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

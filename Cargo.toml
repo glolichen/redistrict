@@ -1,0 +1,25 @@
+[package]
+name = "redistrict"
+version = "0.1.0"
+edition = "2024"
+
+# `native` is everything that only makes sense on a real machine: the command
+# line, threads, and reading shapefiles and CSVs. The search core builds
+# without it, which is how it compiles to WebAssembly.
+[features]
+default = ["native"]
+native = ["dep:clap", "dep:csv", "dep:rayon"]
+
+[[bin]]
+name = "redistrict"
+path = "src/main.rs"
+required-features = ["native"]
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"], optional = true }
+csv = { version = "1.4.0", optional = true }
+libm = "0.2.16"
+rand_chacha = "0.10.0"
+rayon = { version = "1.12.0", optional = true }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
