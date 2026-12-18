@@ -305,6 +305,7 @@ function start() {
     shown: -1,
     drawn: null,
     phase: "baseline",
+    warmup: { stage: "measuring", fraction: 0 }, // how far the baseline has got
     began: performance.now(),
     took: 0,
   };
@@ -325,14 +326,16 @@ function start() {
   map.setPlan(null);
   $("stop").disabled = false;
   $("progress").hidden = false;
-  $("progress").firstElementChild.style.width = "0";
-  setStatus("Measuring what typical plans look like…");
+  render(mine);
 }
 
 function onWorker(mine, i, m) {
   if (mine !== run) return;
   if (m.type === "error") {
     fail(mine, m.message);
+  } else if (m.type === "measuring") {
+    mine.warmup = m;
+    refresh();
   } else if (m.type === "baseline") {
     mine.phase = "search";
     for (const w of mine.workers) w.postMessage({ type: "run", baseline: m.baseline });
@@ -470,9 +473,22 @@ function refresh() {
 function render(mine) {
   if (mine.phase === "failed") return;
   const total = mine.chains.length;
+  const seconds = Math.round(mine.took || (performance.now() - mine.began) / 1000);
+  if (mine.phase === "baseline") {
+    // The bar fills once for the baseline and again for the search. Where a
+    // starting plan is hard to build, it first shows the effort spent on
+    // that, which can end early: a plan may turn up at any point.
+    const { stage, fraction } = mine.warmup;
+    $("progress").firstElementChild.style.width = percent(fraction, 1);
+    setStatus(
+      stage === "building"
+        ? `Building a starting plan… ${percent(fraction, 0)} of the effort allowed, after ${seconds} s`
+        : `Measuring what typical plans look like… ${percent(fraction, 0)} after ${seconds} s`,
+    );
+    return;
+  }
   const fraction = mine.chains.reduce((s, c) => s + (c.status ? c.status.step / c.status.total : 0), 0) / total;
   $("progress").firstElementChild.style.width = percent(fraction, 1);
-  const seconds = Math.round(mine.took || (performance.now() - mine.began) / 1000);
   if (mine.phase === "search") setStatus(`Searching… ${percent(fraction, 0)} after ${seconds} s`);
   else if (mine.phase === "done") setStatus(`Finished in ${seconds} s.`);
   else if (mine.phase === "stopped") setStatus(`Stopped at ${percent(fraction, 0)} after ${seconds} s.`);

@@ -291,93 +291,12 @@ impl Mover {
         county_bias: f64,
         rng: &mut Rng,
     ) -> Result<Plan, String> {
-        check_count(g, k)?;
-        let ideal = g.total_pop as f64 / k as f64;
-        let began = self.tree.work;
-        let mut loose = tol * 2.0;
-        // The plan that came nearest, with the tolerance it does meet.
-        let mut nearest: Option<(f64, Plan)> = None;
-        let widest = |plan: &Plan| {
-            plan.stats
-                .iter()
-                .map(|s| (s.pop as f64 - ideal).abs() / ideal)
-                .fold(0.0, f64::max)
-        };
-        for round in 0..SEED_ROUNDS {
-            // Rounds are rationed by work done, not counted, so that a map
-            // where each round is cheap gets many and a costly one few.
-            if round >= 2 && self.tree.work - began > SEED_WORK {
-                break;
-            }
-            if let Some(plan) = self.seed_sturdy(g, k, tol, county_bias, rng) {
-                return Ok(plan);
-            }
-            if round % 2 == 0 {
-                continue;
-            }
-            // The loosest tolerance needed so far, doubling from `tol`.
-            let plan = loop {
-                if loose > LOOSEST {
-                    break None;
-                }
-                if let Some(plan) = self.seed_sturdy(g, k, loose, county_bias, rng) {
-                    break Some(plan);
-                }
-                loose *= 2.0;
-            };
-            match plan.map(|p| self.tighten(g, p, tol, county_bias, rng)) {
-                Some(Ok(plan)) => return Ok(plan),
-                Some(Err(near)) => {
-                    let meets = widest(&near);
-                    if nearest.as_ref().is_none_or(|(best, _)| meets < *best) {
-                        nearest = Some((meets, near));
-                    }
-                }
-                None => {}
+        let mut job = HardSeed::new(g, k, tol, county_bias, self)?;
+        loop {
+            if let Some(end) = job.round(self, g, rng) {
+                return end;
             }
         }
-        // Percentages without rounding noise: 0.0035 is "0.35". The closest
-        // result is rounded up to two figures, which leaves a little room:
-        // a plan that close was found once, not one that is easy to find.
-        let percent = |x: f64, up: bool| {
-            let mut x = x * 100.0;
-            if up {
-                let mut step = 0.001;
-                while x / step >= 100.0 {
-                    step *= 10.0;
-                }
-                x = (x / step).ceil() * step;
-            }
-            let text = format!("{x:.3}");
-            text.trim_end_matches('0').trim_end_matches('.').to_string()
-        };
-        // Say what would work. The nearest plan was tightened towards a
-        // limit it could not reach, which is not the way to get its widest
-        // district as narrow as possible, so tighten it towards a few limits
-        // in between and take the first that it does reach.
-        let closest = nearest.map(|(mut meets, near)| {
-            let mut aim = tol * NEAR_STEP;
-            while aim < meets {
-                if let Ok(plan) = self.tighten(g, near.clone(), aim, county_bias, rng) {
-                    meets = widest(&plan);
-                    break;
-                }
-                aim *= NEAR_STEP;
-            }
-            meets
-        });
-        let advice = if let Some(closest) = closest {
-            format!(
-                "The closest plan found was within about ±{}%: allow that much, or ask for fewer districts",
-                percent(closest, true)
-            )
-        } else {
-            "The units are too large to balance anywhere near that finely: allow a much wider population range, or ask for fewer districts".to_string()
-        };
-        Err(format!(
-            "could not build a starting plan with {k} districts within ±{}% of equal population. {advice}",
-            percent(tol, false)
-        ))
     }
 
     /// A starting plan by the same halving as `seed`, built to succeed at
@@ -1188,6 +1107,149 @@ fn pieces(g: &Graph, plan: &Plan, from: usize, to: usize) -> Vec<(u64, [u32; PIE
         .collect();
     out.sort_unstable();
     out
+}
+
+/// `Mover::seed_hard` a round at a time, for a caller that reports progress
+/// in between. Use one mover and one random stream from start to end.
+pub struct HardSeed {
+    k: usize,
+    tol: f64,
+    county_bias: f64,
+    ideal: f64,
+    /// The mover's work count when the job began.
+    began: u64,
+    round: usize,
+    /// The loosest tolerance needed so far, doubling from `tol`.
+    loose: f64,
+    /// The plan that came nearest, with the tolerance it does meet.
+    nearest: Option<(f64, Plan)>,
+}
+
+impl HardSeed {
+    pub fn new(
+        g: &Graph,
+        k: usize,
+        tol: f64,
+        county_bias: f64,
+        mover: &Mover,
+    ) -> Result<Self, String> {
+        check_count(g, k)?;
+        Ok(HardSeed {
+            k,
+            tol,
+            county_bias,
+            ideal: g.total_pop as f64 / k as f64,
+            began: mover.tree.work,
+            round: 0,
+            loose: tol * 2.0,
+            nearest: None,
+        })
+    }
+
+    /// The share of the work allowed that is spent. A plan can turn up at
+    /// any point before it runs out.
+    pub fn spent(&self, mover: &Mover) -> f64 {
+        ((mover.tree.work - self.began) as f64 / SEED_WORK as f64).min(1.0)
+    }
+
+    fn widest(&self, plan: &Plan) -> f64 {
+        plan.stats
+            .iter()
+            .map(|s| (s.pop as f64 - self.ideal).abs() / self.ideal)
+            .fold(0.0, f64::max)
+    }
+
+    /// One more round. `None` while there is more to try.
+    pub fn round(
+        &mut self,
+        mover: &mut Mover,
+        g: &Graph,
+        rng: &mut Rng,
+    ) -> Option<Result<Plan, String>> {
+        let (k, tol, county_bias) = (self.k, self.tol, self.county_bias);
+        // Rounds are rationed by work done, not counted, so that a map
+        // where each round is cheap gets many and a costly one few.
+        if self.round >= SEED_ROUNDS
+            || (self.round >= 2 && mover.tree.work - self.began > SEED_WORK)
+        {
+            return Some(Err(self.refusal(mover, g, rng)));
+        }
+        let round = self.round;
+        self.round += 1;
+        if let Some(plan) = mover.seed_sturdy(g, k, tol, county_bias, rng) {
+            return Some(Ok(plan));
+        }
+        if round.is_multiple_of(2) {
+            return None;
+        }
+        let plan = loop {
+            if self.loose > LOOSEST {
+                break None;
+            }
+            if let Some(plan) = mover.seed_sturdy(g, k, self.loose, county_bias, rng) {
+                break Some(plan);
+            }
+            self.loose *= 2.0;
+        };
+        match plan.map(|p| mover.tighten(g, p, tol, county_bias, rng)) {
+            Some(Ok(plan)) => return Some(Ok(plan)),
+            Some(Err(near)) => {
+                let meets = self.widest(&near);
+                if self.nearest.as_ref().is_none_or(|(best, _)| meets < *best) {
+                    self.nearest = Some((meets, near));
+                }
+            }
+            None => {}
+        }
+        None
+    }
+
+    /// What to tell someone whose request found no plan.
+    fn refusal(&mut self, mover: &mut Mover, g: &Graph, rng: &mut Rng) -> String {
+        let (k, tol, county_bias) = (self.k, self.tol, self.county_bias);
+        // Percentages without rounding noise: 0.0035 is "0.35". The closest
+        // result is rounded up to two figures, which leaves a little room:
+        // a plan that close was found once, not one that is easy to find.
+        let percent = |x: f64, up: bool| {
+            let mut x = x * 100.0;
+            if up {
+                let mut step = 0.001;
+                while x / step >= 100.0 {
+                    step *= 10.0;
+                }
+                x = (x / step).ceil() * step;
+            }
+            let text = format!("{x:.3}");
+            text.trim_end_matches('0').trim_end_matches('.').to_string()
+        };
+        // Say what would work. The nearest plan was tightened towards a
+        // limit it could not reach, which is not the way to get its widest
+        // district as narrow as possible, so tighten it towards a few limits
+        // in between and take the first that it does reach.
+        let closest = self.nearest.take().map(|(mut meets, near)| {
+            let mut aim = tol * NEAR_STEP;
+            while aim < meets {
+                if let Ok(plan) = mover.tighten(g, near.clone(), aim, county_bias, rng) {
+                    meets = self.widest(&plan);
+                    break;
+                }
+                aim *= NEAR_STEP;
+            }
+            meets
+        });
+        let advice = if let Some(closest) = closest {
+            format!(
+                "The closest plan found was within about ±{}%: allow that much, or ask for fewer districts",
+                percent(closest, true)
+            )
+        } else {
+            "The units are too large to balance anywhere near that finely: allow a much wider population range, or ask for fewer districts".to_string()
+        };
+        format!(
+            "could not build a starting plan with {k} districts within ±{}% of equal population. {advice}",
+            percent(tol, false)
+        )
+    }
 }
 
 /// Can `k` districts be drawn from this graph at all?

@@ -19,7 +19,17 @@ async function handle(m) {
     chainIndex = m.chain;
     postMessage({ type: "ready" });
   } else if (m.type === "baseline") {
-    postMessage({ type: "baseline", baseline: graph.baseline(settings) });
+    const run = graph.baselineRun(settings);
+    let done = false;
+    while (!done) {
+      const start = performance.now();
+      do {
+        done = run.advance(STEPS_PER_CALL);
+      } while (!done && performance.now() - start < POST_EVERY_MS);
+      if (!done) postMessage({ type: "measuring", ...run.stage() });
+    }
+    postMessage({ type: "baseline", baseline: run.result });
+    run.free();
   } else if (m.type === "run") {
     const chain = graph.chain(settings, m.baseline, chainIndex);
     let last = null;

@@ -122,12 +122,24 @@ export class Graph {
   /**
    * Measure each metric's typical range. Returns text to hand to `chain`
    * unchanged; it depends on the graph and settings, so compute it once per
-   * search and share it between workers.
+   * search and share it between workers. This does not return until it is
+   * done: to show progress, use `baselineRun`.
    */
   baseline(settings) {
+    const run = this.baselineRun(settings);
+    try {
+      while (!run.advance(1000));
+      return run.result;
+    } finally {
+      run.free();
+    }
+  }
+
+  /** The same measurement, a little at a time. */
+  baselineRun(settings) {
     const text = typeof settings === "string" ? settings : JSON.stringify(settings);
-    this.rd._check(this.rd._withText(text, (p, n) => this.rd.x.rd_baseline(this.ptr, p, n)));
-    return this.rd._resultText();
+    const rd = this.rd;
+    return new BaselineRun(rd, rd._check(rd._withText(text, (p, n) => rd.x.rd_baseline_new(this.ptr, p, n))));
   }
 
   /** Start chain number `index` (0 up to settings.chains - 1). */
@@ -144,6 +156,42 @@ export class Graph {
   /** Free every chain first. */
   free() {
     this.rd.x.rd_graph_free(this.ptr);
+    this.ptr = 0;
+  }
+}
+
+export class BaselineRun {
+  constructor(rd, ptr) {
+    this.rd = rd;
+    this.ptr = ptr;
+    /** The text to hand to `chain`, once `advance` has returned true. */
+    this.result = null;
+  }
+
+  /**
+   * Take up to `steps` more steps. True once the measurement is done. Where
+   * a starting plan is hard to build, a call builds some more of it instead,
+   * which can take a few seconds.
+   */
+  advance(steps) {
+    const state = this.rd.x.rd_baseline_advance(this.ptr, steps);
+    if (state === 2) throw new Error(this.rd._resultText());
+    if (state === 1) this.result = this.rd._resultText();
+    return state === 1;
+  }
+
+  /**
+   * { stage, fraction }: "building" a hard starting plan, where fraction is
+   * the share of the effort allowed that is spent and a plan can turn up at
+   * any point, or "measuring", where it is the share of the steps taken.
+   */
+  stage() {
+    this.rd.x.rd_baseline_stage(this.ptr);
+    return JSON.parse(this.rd._resultText());
+  }
+
+  free() {
+    this.rd.x.rd_baseline_free(this.ptr);
     this.ptr = 0;
   }
 }

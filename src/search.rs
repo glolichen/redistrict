@@ -2,7 +2,7 @@
 
 use crate::archive::Archive;
 use crate::graph::Graph;
-use crate::moves::{MoveParams, Mover};
+use crate::moves::{HardSeed, MoveParams, Mover};
 use crate::plan::{Plan, Proposal};
 use crate::rng::{Rng, stream};
 use crate::score::{Baseline, Fitness, MetricVec, NM, Objective, Scorer};
@@ -109,25 +109,55 @@ fn start_plan(
     rng: &mut Rng,
     shared: &SharedStart,
 ) -> Result<Plan, String> {
-    if cfg.k == 0 || cfg.k > g.n() {
-        return mover.seed(g, cfg.k, cfg.tol, county_bias, rng);
-    }
-    if let Some(plan) = mover.seed_plain(g, cfg.k, cfg.tol, county_bias, rng) {
+    if let Some(plan) = quick_start(g, cfg, county_bias, mover, rng)? {
         return Ok(plan);
     }
-    let mut plan = shared
+    let plan = shared
         .get_or_init(|| {
-            let mut common = Rng::new(cfg.seed, stream::START);
-            Mover::new(g).seed_hard(g, cfg.k, cfg.tol, 0.0, &mut common)
+            let (mut mover, mut common) = hard_start_tools(g, cfg);
+            mover.seed_hard(g, cfg.k, cfg.tol, 0.0, &mut common)
         })
         .clone()?;
+    Ok(leave(g, cfg, county_bias, mover, rng, plan))
+}
+
+/// A chain's own quick starting plan. `None` where the map makes it fail
+/// and the shared plan is needed.
+fn quick_start(
+    g: &Graph,
+    cfg: &SearchConfig,
+    county_bias: f64,
+    mover: &mut Mover,
+    rng: &mut Rng,
+) -> Result<Option<Plan>, String> {
+    if cfg.k == 0 || cfg.k > g.n() {
+        return mover.seed(g, cfg.k, cfg.tol, county_bias, rng).map(Some);
+    }
+    Ok(mover.seed_plain(g, cfg.k, cfg.tol, county_bias, rng))
+}
+
+/// What the shared plan is built with, so that it comes out the same
+/// whoever builds it.
+fn hard_start_tools(g: &Graph, cfg: &SearchConfig) -> (Mover, Rng) {
+    (Mover::new(g), Rng::new(cfg.seed, stream::START))
+}
+
+/// Walk a chain away from the shared plan.
+fn leave(
+    g: &Graph,
+    cfg: &SearchConfig,
+    county_bias: f64,
+    mover: &mut Mover,
+    rng: &mut Rng,
+    mut plan: Plan,
+) -> Plan {
     let params = MoveParams::new(g, cfg.k, cfg.tol, county_bias);
     for _ in 0..START_WALK {
         if let Some(p) = mover.recom(g, &plan, &params, rng) {
             plan.apply(p);
         }
     }
-    Ok(plan)
+    plan
 }
 
 /// One chain of the unscored walk: the metrics of each plan it visits.
@@ -176,6 +206,158 @@ pub fn baseline(
         .map(|c| baseline_chain(g, cfg, steps, c, shared))
         .collect();
     Ok(Baseline::from_samples(&runs?.concat()))
+}
+
+/// How far a `BaselineRun` has got.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BaselineStage {
+    /// Building the hard starting plan: the share of the work allowed that
+    /// is spent. A plan can turn up at any point before it runs out.
+    Building(f64),
+    /// Walking: the share of the steps taken.
+    Measuring(f64),
+}
+
+/// One unscored walk in progress.
+struct Walk {
+    rng: Rng,
+    mover: Mover,
+    plan: Plan,
+    step: u64,
+}
+
+/// The shared starting plan in the making.
+struct Building {
+    job: HardSeed,
+    mover: Mover,
+    rng: Rng,
+}
+
+/// `baseline` a little at a time, for a caller that shows progress: the
+/// walks run one after another, and so does each round of a hard starting
+/// plan. Gives exactly what `baseline` gives.
+pub struct BaselineRun<'a> {
+    g: &'a Graph,
+    cfg: SearchConfig,
+    per: u64,
+    burn: u64,
+    params: MoveParams,
+    scorer: Scorer,
+    shared: SharedStart,
+    /// Walks finished.
+    walks: u64,
+    walk: Option<Walk>,
+    building: Option<Building>,
+    /// The walk waiting on the shared plan: its tools, after its own try.
+    waiting: Option<(Rng, Mover)>,
+    samples: Vec<MetricVec>,
+}
+
+impl<'a> BaselineRun<'a> {
+    pub fn new(g: &'a Graph, cfg: &SearchConfig, steps: u64) -> Self {
+        let per = (steps / BASELINE_CHAINS).max(1);
+        BaselineRun {
+            g,
+            cfg: cfg.clone(),
+            per,
+            burn: per / 10,
+            params: MoveParams::new(g, cfg.k, cfg.tol, 0.0),
+            scorer: scorer(g, cfg),
+            shared: SharedStart::new(),
+            walks: 0,
+            walk: None,
+            building: None,
+            waiting: None,
+            samples: Vec::new(),
+        }
+    }
+
+    pub fn stage(&self) -> BaselineStage {
+        if let Some(b) = &self.building {
+            return BaselineStage::Building(b.job.spent(&b.mover));
+        }
+        let each = self.burn + self.per;
+        let done = self.walks * each + self.walk.as_ref().map_or(0, |w| w.step);
+        BaselineStage::Measuring(done as f64 / (BASELINE_CHAINS * each) as f64)
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.walks == BASELINE_CHAINS
+    }
+
+    /// Take up to `steps` more steps, or build some more of a hard starting
+    /// plan. True once the baseline is measured.
+    pub fn advance(&mut self, steps: u64) -> Result<bool, String> {
+        let (g, each) = (self.g, self.burn + self.per);
+        let mut left = steps.max(1);
+        while left > 0 && !self.is_done() {
+            if let Some(b) = &mut self.building {
+                // One round is the least that can be done, and it is slow.
+                let Some(end) = b.job.round(&mut b.mover, g, &mut b.rng) else {
+                    return Ok(false);
+                };
+                self.building = None;
+                let _ = self.shared.set(end);
+            }
+            if self.walk.is_none() {
+                // A walk that waited for the shared plan has had its own try.
+                let (mut rng, mut mover, own) = match self.waiting.take() {
+                    Some((rng, mover)) => (rng, mover, None),
+                    None => {
+                        let mut rng = Rng::new(self.cfg.seed, stream::BASELINE + self.walks);
+                        let mut mover = Mover::new(g);
+                        let own = quick_start(g, &self.cfg, 0.0, &mut mover, &mut rng)?;
+                        (rng, mover, own)
+                    }
+                };
+                let plan = match (own, self.shared.get()) {
+                    (Some(plan), _) => plan,
+                    (None, Some(plan)) => {
+                        leave(g, &self.cfg, 0.0, &mut mover, &mut rng, plan.clone()?)
+                    }
+                    (None, None) => {
+                        let (hard_mover, hard_rng) = hard_start_tools(g, &self.cfg);
+                        let job = HardSeed::new(g, self.cfg.k, self.cfg.tol, 0.0, &hard_mover)?;
+                        self.building = Some(Building {
+                            job,
+                            mover: hard_mover,
+                            rng: hard_rng,
+                        });
+                        self.waiting = Some((rng, mover));
+                        continue;
+                    }
+                };
+                self.walk = Some(Walk {
+                    rng,
+                    mover,
+                    plan,
+                    step: 0,
+                });
+            }
+            let walk = self.walk.as_mut().unwrap();
+            while left > 0 && walk.step < each {
+                if let Some(p) = walk.mover.recom(g, &walk.plan, &self.params, &mut walk.rng) {
+                    walk.plan.apply(p);
+                }
+                if walk.step >= self.burn {
+                    self.samples.push(self.scorer.of_plan(g, &walk.plan));
+                }
+                walk.step += 1;
+                left -= 1;
+            }
+            if walk.step == each {
+                self.walk = None;
+                self.walks += 1;
+            }
+        }
+        Ok(self.is_done())
+    }
+
+    /// The baseline, and the starting plan to hand to the chains.
+    pub fn finish(self) -> (Baseline, SharedStart) {
+        assert!(self.is_done(), "the baseline is not measured yet");
+        (Baseline::from_samples(&self.samples), self.shared)
+    }
 }
 
 struct Chain<'a> {

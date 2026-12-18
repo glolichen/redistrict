@@ -4,7 +4,7 @@
 use redistrict::api::{self, Settings};
 use redistrict::graph::Graph;
 use redistrict::score::{COUNTY_SPLITS, CUT_EDGES, NM, POLSBY_POPPER, SEAT_MISS};
-use redistrict::search::{self, ChainRun, SharedStart, Strategy};
+use redistrict::search::{self, BaselineRun, BaselineStage, ChainRun, SharedStart, Strategy};
 
 fn settings(json: &str) -> Settings {
     Settings::from_json(json).unwrap()
@@ -206,6 +206,58 @@ fn a_hard_starting_plan_passes_from_the_baseline_to_the_chains() {
             .get()
             .is_none()
     );
+}
+
+#[test]
+fn a_baseline_taken_in_pieces_is_the_same_baseline() {
+    let hard = r#"{"districts": 60, "tol": 0.002, "steps": 40, "chains": 2, "seed": 4, "baseline_steps": 400}"#;
+    for (g, json, needs_hard_plan) in [
+        (Graph::grid(14, 12, 4, 6), SEARCH, false),
+        (Graph::grid(60, 40, 5, 3), hard, true),
+    ] {
+        let s = settings(json);
+        let cfg = s.search_config(&g).unwrap();
+        let whole = api::measure(&g, &cfg, s.baseline_steps).unwrap();
+        for chunk in [1, 7, 5000] {
+            let mut run = BaselineRun::new(&g, &cfg, s.baseline_steps);
+            let (mut built, mut last) = (false, 0.0);
+            while !run.advance(chunk).unwrap() {
+                // The bar never runs backwards within a stage.
+                match run.stage() {
+                    BaselineStage::Building(f) => {
+                        assert!((0.0..=1.0).contains(&f));
+                        built = true;
+                    }
+                    BaselineStage::Measuring(f) => {
+                        assert!((last..=1.0).contains(&f), "{f} after {last}");
+                        last = f;
+                    }
+                }
+            }
+            assert!(run.is_done());
+            assert_eq!(run.stage(), BaselineStage::Measuring(1.0));
+            // Only a map that needs the hard builder shows that stage.
+            assert!(!built || needs_hard_plan);
+            let (baseline, shared) = run.finish();
+            assert_eq!(shared.get().is_some(), needs_hard_plan);
+            assert_eq!(api::measured_text(baseline, shared).unwrap(), whole);
+        }
+    }
+    // A request that cannot be met fails with the same message either way.
+    let tiny = Graph::grid(6, 6, 2, 1);
+    let s = settings(r#"{"districts": 12, "tol": 0.0001, "baseline_steps": 80}"#);
+    let cfg = s.search_config(&tiny).unwrap();
+    let whole = api::measure(&tiny, &cfg, 80).unwrap_err();
+    let mut run = BaselineRun::new(&tiny, &cfg, 80);
+    let pieces = loop {
+        match run.advance(5) {
+            Ok(false) => {}
+            Ok(true) => panic!("a plan was found"),
+            Err(e) => break e,
+        }
+    };
+    assert_eq!(pieces, whole);
+    assert!(whole.contains("closest plan found"), "{whole}");
 }
 
 #[test]

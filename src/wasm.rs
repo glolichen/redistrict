@@ -9,7 +9,7 @@
 use crate::api::{self, Settings};
 use crate::graph::Graph;
 use crate::score::Objective;
-use crate::search::ChainRun;
+use crate::search::{BaselineRun, ChainRun};
 use std::sync::Mutex;
 
 static RESULT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
@@ -155,26 +155,80 @@ pub unsafe extern "C" fn rd_graph_tally(
     )
 }
 
-/// Run the unscored baseline. On success returns 1 with its JSON as the result.
+pub struct BaselineBox {
+    /// Gone once the baseline is measured and its text handed over.
+    run: Option<BaselineRun<'static>>,
+}
+
+/// Start the unscored baseline. Null on failure.
 ///
 /// # Safety
-/// `g` must be a live graph; the settings text must be readable.
+/// `g` must stay alive until the baseline is freed; the settings text must be readable.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rd_baseline(g: *const Graph, ptr: *const u8, len: usize) -> u32 {
-    let g = unsafe { &*g };
-    let r = unsafe { text(ptr, len) }
+pub unsafe extern "C" fn rd_baseline_new(
+    g: *const Graph,
+    ptr: *const u8,
+    len: usize,
+) -> *mut BaselineBox {
+    let g: &'static Graph = unsafe { &*g };
+    let made = unsafe { text(ptr, len) }
         .and_then(Settings::from_json)
         .and_then(|s| {
             let cfg = s.search_config(g)?;
-            api::measure(g, &cfg, s.baseline_steps)
+            let run = BaselineRun::new(g, &cfg, s.baseline_steps);
+            Ok(Box::into_raw(Box::new(BaselineBox { run: Some(run) })))
         });
-    or_fail(
-        r.map(|json| {
+    or_fail(made, std::ptr::null_mut())
+}
+
+/// Take up to `steps` more steps, or build some more of a hard starting
+/// plan. Returns 0 while there is more to do, 1 once the baseline is
+/// measured, with its JSON as the result, and 2 on failure, with the message.
+///
+/// # Safety
+/// `b` must be a live baseline.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rd_baseline_advance(b: *mut BaselineBox, steps: u32) -> u32 {
+    let b = unsafe { &mut *b };
+    let end = (|| {
+        let run = b.run.as_mut().ok_or("the baseline has finished")?;
+        if !run.advance(steps as u64)? {
+            return Ok(None);
+        }
+        let (baseline, shared) = b.run.take().unwrap().finish();
+        api::measured_text(baseline, shared).map(Some)
+    })();
+    match end {
+        Ok(None) => 0,
+        Ok(Some(json)) => {
             set_result(json);
             1
-        }),
-        0,
-    )
+        }
+        Err::<_, String>(e) => {
+            b.run = None;
+            set_result(e);
+            2
+        }
+    }
+}
+
+/// Which stage a baseline is at and how far through it, as JSON.
+///
+/// # Safety
+/// `b` must be a live baseline that has not finished.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rd_baseline_stage(b: *const BaselineBox) {
+    match &unsafe { &*b }.run {
+        Some(run) => set_result(api::baseline_stage(run)),
+        None => set_result(r#"{"stage":"measuring","fraction":1.0}"#),
+    }
+}
+
+/// # Safety
+/// `b` must come from `rd_baseline_new` and not be used again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rd_baseline_free(b: *mut BaselineBox) {
+    drop(unsafe { Box::from_raw(b) });
 }
 
 pub struct ChainBox {

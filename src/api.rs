@@ -7,7 +7,9 @@ use crate::score::{
     Baseline, CUT_EDGES, Limit, METRICS, MetricVec, NM, Objective, POLSBY_POPPER, SEAT_MISS, Shape,
     metric_index,
 };
-use crate::search::{self, ChainRun, SearchConfig, SharedStart, Strategy};
+use crate::search::{
+    self, BaselineRun, BaselineStage, ChainRun, SearchConfig, SharedStart, Strategy,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -237,11 +239,26 @@ struct Measured {
 pub fn measure(g: &Graph, cfg: &SearchConfig, steps: u64) -> Result<String, String> {
     let shared = SharedStart::new();
     let baseline = search::baseline(g, cfg, steps, &shared)?;
+    measured_text(baseline, shared)
+}
+
+/// The text `measured` reads, from a baseline and the plan built for it.
+pub fn measured_text(baseline: Baseline, shared: SharedStart) -> Result<String, String> {
     let start = match shared.into_inner() {
         Some(plan) => Some(plan?.assign),
         None => None,
     };
     serde_json::to_string(&Measured { baseline, start }).map_err(|e| e.to_string())
+}
+
+/// How far a baseline has got, for a progress bar: which stage, and the
+/// fraction of it that is done.
+pub fn baseline_stage(run: &BaselineRun) -> String {
+    let (stage, fraction) = match run.stage() {
+        BaselineStage::Building(f) => ("building", f),
+        BaselineStage::Measuring(f) => ("measuring", f),
+    };
+    json!({ "stage": stage, "fraction": fraction }).to_string()
 }
 
 /// Read what `measure` wrote, for the same graph and settings.
