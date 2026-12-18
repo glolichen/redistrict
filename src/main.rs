@@ -245,6 +245,25 @@ struct PrepArgs {
     /// (5 for Census GEOIDs)
     #[arg(long, value_name = "N")]
     county_from_id: Option<usize>,
+    /// Land polygons as GeoJSON (the Census cartographic boundary file of
+    /// states, which stops at the shore). With it, precincts that only meet
+    /// in open water are not neighbors
+    #[arg(long, value_name = "GEOJSON")]
+    land: Option<PathBuf>,
+    /// Road lines as GeoJSON: a border in open water still joins its
+    /// precincts where one of these crosses it. Needs --land
+    #[arg(long, value_name = "GEOJSON", requires = "land")]
+    roads: Option<PathBuf>,
+    /// Population column in the --data tables. With --land, a precinct
+    /// that is mostly water with next to nobody in it is treated as water
+    #[arg(long, value_name = "COLUMN", requires = "land")]
+    pop_col: Option<String>,
+    /// Ids of precincts that are water and nothing else, as a pattern in
+    /// which ? stands for any one character and * for any run of them
+    /// (*ZZZZZZ for the Census Bureau's water districts); repeat for several.
+    /// Such a precinct keeps one border only, so no district reaches across it
+    #[arg(long, value_name = "PATTERN")]
+    water_id: Vec<String>,
     /// Graph file to write
     #[arg(long)]
     out: PathBuf,
@@ -705,20 +724,66 @@ fn prep(a: PrepArgs) -> Result<(), String> {
         .map_err(|e| format!("{} is not valid JSON: {e}", a.shapes.display()))?;
     let shapes = prep::read_shapes(&root, &a.id_field)?;
     drop((text, root));
-    let built = prep::build(&shapes);
+    let json = |path: &PathBuf| -> Result<serde_json::Value, String> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        serde_json::from_str(&text)
+            .map_err(|e| format!("{} is not valid JSON: {e}", path.display()))
+    };
+    let land = match &a.land {
+        Some(path) => Some(prep::Land::from_geojson(&json(path)?, &shapes)?),
+        None => None,
+    };
+    let roads = match &a.roads {
+        Some(path) => Some(prep::Roads::from_geojson(&json(path)?)?),
+        None => None,
+    };
     let tables = a
         .data
         .iter()
         .map(|p| prep::read_table(p, a.key.as_deref()))
         .collect::<Result<Vec<_>, _>>()?;
+    let people = match &a.pop_col {
+        Some(col) => Some(prep::column(&shapes, &tables, col)?),
+        None => None,
+    };
+    let named: Vec<bool> = shapes
+        .iter()
+        .map(|s| a.water_id.iter().any(|p| prep::matches(p, &s.id)))
+        .collect();
+    let built = prep::build_on(
+        &shapes,
+        &prep::Around {
+            land: land.as_ref(),
+            roads: roads.as_ref(),
+            people: people.as_deref(),
+            water: (!a.water_id.is_empty()).then_some(&named),
+        },
+    );
     let (graph, notes) = prep::assemble(&shapes, &built, &tables, a.county_from_id)?;
 
-    let borders = built.edges.len() - built.links.len();
+    let borders = built.edges.iter().filter(|e| e.2 > 0.0).count();
     println!(
         "{} precincts, {borders} shared borders, total area {:.0} sq km",
         shapes.len(),
         built.area.iter().sum::<f64>() / 1e6
     );
+    let split = built.parts.iter().filter(|&&c| c > 1).count();
+    let w = &built.water;
+    println!(
+        "{split} precinct(s) in several parts; {} part(s) with no border of their own counted with the rest of their precinct ({} of them slivers whose borders were left out), {} rejoined to it across water",
+        w.absorbed, w.slivers, w.rejoined
+    );
+    if land.is_some() || !a.water_id.is_empty() {
+        println!(
+            "water: {} border(s) through open water dropped ({} pair(s) of precincts no longer neighbors), {} kept as narrow water, {} kept for a road, {} precinct(s) all water",
+            w.dropped,
+            built.apart.len(),
+            w.narrow,
+            w.bridged,
+            w.water_units
+        );
+    }
     if built.links.is_empty() {
         println!("no islands: every precinct is reachable from every other");
     } else {

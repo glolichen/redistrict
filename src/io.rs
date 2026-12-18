@@ -4,7 +4,7 @@
 //! (`adjacency` form, or node-link form with `links`/`edges`).
 
 use crate::archive::Archive;
-use crate::graph::{Election, Graph, NodeData};
+use crate::graph::{Election, Graph, NodeData, PartData};
 use crate::score::{METRICS, MetricVec, NM, Objective};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -77,6 +77,9 @@ pub fn parse_graph(root: &Value, cols: &Columns) -> Result<(Graph, Vec<String>),
         has_geometry: true,
     };
     let mut counties: HashMap<String, u32> = HashMap::new();
+    // Units drawn as several parts say how many under `parts`, and each of
+    // their borders lists the pairs of parts it joins.
+    let mut parts = PartData::default();
     for (i, node) in nodes.iter().enumerate() {
         let id = label(
             node.get("id")
@@ -96,6 +99,14 @@ pub fn parse_graph(root: &Value, cols: &Columns) -> Result<(Graph, Vec<String>),
         }
         data.ext_perim
             .push(num(node.get(&cols.ext_perim)).unwrap_or(0.0));
+        parts.count.push(match node.get("parts") {
+            None => 1,
+            Some(v) => v
+                .as_u64()
+                .filter(|&c| c >= 1 && c < u32::MAX as u64)
+                .ok_or_else(|| format!("node '{id}' has a bad 'parts' count"))?
+                as u32,
+        });
         let county = match &cols.county {
             Some(col) => {
                 let key = label(
@@ -126,12 +137,25 @@ pub fn parse_graph(root: &Value, cols: &Columns) -> Result<(Graph, Vec<String>),
             .ok_or_else(|| format!("an edge refers to unknown node '{key}'"))
     };
     let mut edges = Vec::new();
-    let mut add = |u: u32, v: u32, attrs: &Value, has_geometry: &mut bool| {
+    let mut add = |u: u32, v: u32, attrs: &Value, has_geometry: &mut bool| -> Result<(), String> {
         let len = num(attrs.get(&cols.shared));
         if len.is_none() {
             *has_geometry = false;
         }
         edges.push((u, v, len.unwrap_or(0.0)));
+        if let Some(pairs) = attrs.get("parts") {
+            let bad = || "an edge has a malformed 'parts' list".to_string();
+            for pair in pairs.as_array().ok_or_else(bad)? {
+                let part = |i: usize| {
+                    pair.get(i)
+                        .and_then(Value::as_u64)
+                        .filter(|&x| x < u32::MAX as u64)
+                        .ok_or_else(bad)
+                };
+                parts.joins.push((u, part(0)? as u32, v, part(1)? as u32));
+            }
+        }
+        Ok(())
     };
     if let Some(adj) = root.get("adjacency").and_then(Value::as_array) {
         if adj.len() != n {
@@ -139,7 +163,7 @@ pub fn parse_graph(root: &Value, cols: &Columns) -> Result<(Graph, Vec<String>),
         }
         for (u, list) in adj.iter().enumerate() {
             for nb in list.as_array().ok_or("'adjacency' entries must be lists")? {
-                add(u as u32, lookup(nb.get("id"))?, nb, &mut data.has_geometry);
+                add(u as u32, lookup(nb.get("id"))?, nb, &mut data.has_geometry)?;
             }
         }
     } else if let Some(links) = root
@@ -153,7 +177,7 @@ pub fn parse_graph(root: &Value, cols: &Columns) -> Result<(Graph, Vec<String>),
                 lookup(l.get("target"))?,
                 l,
                 &mut data.has_geometry,
-            );
+            )?;
         }
     } else {
         return Err("graph file has neither 'adjacency' nor 'links'".into());
@@ -180,7 +204,13 @@ pub fn parse_graph(root: &Value, cols: &Columns) -> Result<(Graph, Vec<String>),
     if zero > 0 {
         notes.push(format!("{zero} of {n} units have zero population"));
     }
-    Ok((Graph::build(data, edges)?, notes))
+    let split = parts.count.iter().filter(|&&c| c > 1).count();
+    if split > 0 {
+        notes.push(format!(
+            "{split} of {n} units are in several parts; a district must hold together without relying on them"
+        ));
+    }
+    Ok((Graph::build_parts(data, edges, Some(parts))?, notes))
 }
 
 /// Write a plan as a precinct assignment file: a `GEOID20,District` header
