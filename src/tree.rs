@@ -5,6 +5,10 @@ use crate::rng::Rng;
 
 const NONE: u32 = u32::MAX;
 
+/// How many cuts of one tree are given the full check on parts, where a
+/// cut can fail it, before another tree is drawn.
+const PICKS: usize = 4;
+
 /// Someone to tell as work is done, so that a long call can show that it
 /// is getting somewhere.
 struct Watch {
@@ -28,15 +32,17 @@ pub struct TreeWork {
     parent: Vec<u32>,
     subpop: Vec<u64>,
     subhome: Vec<u32>,
-    /// Where units come in several parts, the tree is drawn over parts:
-    /// the first tree node of each unit of `nodes`, and one past the last.
+    /// Where units come in several parts: the first part of each unit of
+    /// `nodes`, counting through them in order, and one past the last.
     base: Vec<u32>,
-    /// Population of each tree node: a unit's is held by its first part.
+    /// The borders between those parts, each with the two units it joins.
+    joins: Vec<(u32, u32, u32, u32)>,
+    /// For each part of a unit of several parts: the unit, and where in
+    /// `beside` the units that the part borders are listed.
+    lone: Vec<(u32, u32, u32)>,
+    beside: Vec<u32>,
+    /// Population of each tree node.
     weight: Vec<u64>,
-    depth: Vec<u32>,
-    /// Tree nodes whose edge to their parent must not be cut, because it
-    /// lies between two parts of one unit.
-    locked: Vec<bool>,
     /// Units put into spanning trees so far: a measure of work done that
     /// does not depend on the machine, for callers that ration their effort.
     pub work: u64,
@@ -70,9 +76,10 @@ impl TreeWork {
             subpop: Vec::new(),
             subhome: Vec::new(),
             base: Vec::new(),
+            joins: Vec::new(),
+            lone: Vec::new(),
+            beside: Vec::new(),
             weight: Vec::new(),
-            depth: Vec::new(),
-            locked: Vec::new(),
             work: 0,
             watch: None,
             cuts: Vec::new(),
@@ -107,11 +114,9 @@ impl TreeWork {
     /// At 1 the tree is a spanning tree of each county joined by as few
     /// crossings as possible, so a cut splits at most one county.
     ///
-    /// Where units of `nodes` come in several parts that do not touch, the
-    /// tree is drawn over parts and their borders, and no edge on the path
-    /// between two parts of one unit is cut. Each side of a cut is then
-    /// connected on the map, not just through a unit that is in two places,
-    /// and every unit is whole on one side.
+    /// Where units of `nodes` come in several parts that do not touch, a
+    /// cut is used only if each side holds together through the borders of
+    /// its parts, not just through a unit that is in two places.
     #[allow(clippy::too_many_arguments)]
     pub fn split(
         &mut self,
@@ -133,26 +138,41 @@ impl TreeWork {
             self.local[v as usize] = i as u32;
         }
         self.edges.clear();
+        self.weight.clear();
         let mut total = 0u64;
-        // The parts of the graph, if any unit here has more than one.
+        for (i, &v) in nodes.iter().enumerate() {
+            total += g.pop[v as usize];
+            self.weight.push(g.pop[v as usize]);
+            for &u in g.neighbors(v) {
+                let j = self.local[u as usize];
+                if j != NONE && (i as u32) < j {
+                    self.edges
+                        .push((i as u32, j, g.county[v as usize] != g.county[u as usize]));
+                }
+            }
+        }
+        // The parts of the graph, if any unit here has more than one, and
+        // the borders between the parts of these units.
         let parts = g
             .parts
             .as_ref()
             .filter(|p| nodes.iter().any(|&v| p.count(v) > 1));
         self.base.clear();
-        self.weight.clear();
+        self.joins.clear();
+        self.lone.clear();
+        self.beside.clear();
         if let Some(p) = parts {
+            let mut at = 0;
             for &v in nodes {
-                self.base.push(self.weight.len() as u32);
-                self.weight.push(g.pop[v as usize]);
-                self.weight
-                    .extend(std::iter::repeat_n(0, p.count(v) as usize - 1));
+                self.base.push(at);
+                at += p.count(v);
             }
-            self.base.push(self.weight.len() as u32);
+            self.base.push(at);
             for (i, &v) in nodes.iter().enumerate() {
-                total += g.pop[v as usize];
+                let several = p.count(v) > 1;
                 for a in p.of(v) {
                     let x = self.base[i] + (a - p.first[v as usize]);
+                    let from = self.beside.len() as u32;
                     for &b in p.neighbors(a) {
                         let u = p.unit[b as usize];
                         let j = self.local[u as usize];
@@ -161,24 +181,14 @@ impl TreeWork {
                         }
                         let y = self.base[j as usize] + (b - p.first[u as usize]);
                         if x < y {
-                            self.edges
-                                .push((x, y, g.county[v as usize] != g.county[u as usize]));
+                            self.joins.push((x, y, i as u32, j));
+                        }
+                        if several {
+                            self.beside.push(j);
                         }
                     }
-                }
-            }
-        } else {
-            for (i, &v) in nodes.iter().enumerate() {
-                total += g.pop[v as usize];
-                self.weight.push(g.pop[v as usize]);
-                for &u in g.neighbors(v) {
-                    let j = self.local[u as usize];
-                    if j != NONE && (i as u32) < j {
-                        self.edges.push((
-                            i as u32,
-                            j,
-                            g.county[v as usize] != g.county[u as usize],
-                        ));
+                    if several {
+                        self.lone.push((i as u32, from, self.beside.len() as u32));
                     }
                 }
             }
@@ -186,10 +196,6 @@ impl TreeWork {
         for &v in nodes {
             self.local[v as usize] = NONE;
         }
-        // Tree nodes: parts where there are any, units otherwise.
-        let units = n;
-        let n = self.weight.len();
-        let first_of = |base: &[u32], i: usize| if base.is_empty() { i } else { base[i] as usize };
 
         let within = |r: (u64, u64), x: u64| r.0 <= x && x <= r.1;
         for _ in 0..max_tries {
@@ -209,20 +215,12 @@ impl TreeWork {
                 // How many of the first part's members each subtree holds.
                 self.subhome.clear();
                 self.subhome.resize(n, 0);
-                for i in 0..home {
-                    self.subhome[first_of(&self.base, i)] = 1;
-                }
+                self.subhome[..home].fill(1);
                 for &v in self.order[1..].iter().rev() {
                     self.subhome[self.parent[v as usize] as usize] += self.subhome[v as usize];
                 }
             }
-            if let Some(p) = parts {
-                self.lock_units(p, nodes);
-            }
             for &v in &self.order[1..] {
-                if parts.is_some() && self.locked[v as usize] {
-                    continue;
-                }
                 let s = self.subpop[v as usize];
                 let r = total - s;
                 let kept = if home > 0 {
@@ -240,44 +238,52 @@ impl TreeWork {
                     self.cuts.push((v, false));
                 }
             }
-            if self.cuts.is_empty() {
-                continue;
-            }
-            let (cut, subtree_is_first) = match aim {
-                None => self.cuts[rng.below(self.cuts.len())],
-                Some(aim) => *self
-                    .cuts
-                    .iter()
-                    .min_by_key(|&&(v, subtree_is_first)| {
-                        let s = self.subpop[v as usize];
-                        (if subtree_is_first { s } else { total - s }).abs_diff(aim)
-                    })
-                    .unwrap(),
-            };
-            self.in_sub.clear();
-            self.in_sub.resize(n, false);
-            self.in_sub[cut as usize] = true;
-            // `order` lists parents before children, so one pass marks the subtree.
-            for &v in &self.order[1..] {
-                if self.in_sub[self.parent[v as usize] as usize] {
-                    self.in_sub[v as usize] = true;
+            let mut picks = 0;
+            while picks < PICKS && !self.cuts.is_empty() {
+                let at = match aim {
+                    None => rng.below(self.cuts.len()),
+                    Some(aim) => (0..self.cuts.len())
+                        .min_by_key(|&k| {
+                            let (v, subtree_is_first) = self.cuts[k];
+                            let s = self.subpop[v as usize];
+                            (if subtree_is_first { s } else { total - s }).abs_diff(aim)
+                        })
+                        .unwrap(),
+                };
+                let (cut, subtree_is_first) = self.cuts.swap_remove(at);
+                self.in_sub.clear();
+                self.in_sub.resize(n, false);
+                self.in_sub[cut as usize] = true;
+                // `order` lists parents before children, so one pass marks the subtree.
+                for &v in &self.order[1..] {
+                    if self.in_sub[self.parent[v as usize] as usize] {
+                        self.in_sub[v as usize] = true;
+                    }
                 }
-            }
-            let mut sub = Vec::new();
-            let mut rest = Vec::new();
-            debug_assert_eq!(nodes.len(), units);
-            for (i, &v) in nodes.iter().enumerate() {
-                if self.in_sub[first_of(&self.base, i)] {
-                    sub.push(v)
+                if parts.is_some() {
+                    if !self.parts_held() {
+                        continue;
+                    }
+                    picks += 1;
+                    if !self.sides_hold() {
+                        continue;
+                    }
+                }
+                let mut sub = Vec::new();
+                let mut rest = Vec::new();
+                for (i, &v) in nodes.iter().enumerate() {
+                    if self.in_sub[i] {
+                        sub.push(v)
+                    } else {
+                        rest.push(v)
+                    }
+                }
+                return Some(if subtree_is_first {
+                    (sub, rest)
                 } else {
-                    rest.push(v)
-                }
+                    (rest, sub)
+                });
             }
-            return Some(if subtree_is_first {
-                (sub, rest)
-            } else {
-                (rest, sub)
-            });
         }
         None
     }
@@ -319,33 +325,36 @@ impl TreeWork {
         self.tree.len() == n - 1
     }
 
-    /// Mark every tree edge on the path between two parts of one unit: a
-    /// cut there would put the unit on both sides.
-    fn lock_units(&mut self, p: &crate::graph::Parts, nodes: &[u32]) {
-        let n = self.weight.len();
-        self.depth.clear();
-        self.depth.resize(n, 0);
-        for &v in &self.order[1..] {
-            self.depth[v as usize] = self.depth[self.parent[v as usize] as usize] + 1;
-        }
-        self.locked.clear();
-        self.locked.resize(n, false);
-        for (i, &v) in nodes.iter().enumerate() {
-            let first = self.base[i];
-            for other in first + 1..first + p.count(v) {
-                // Climb from both until they meet.
-                let (mut a, mut b) = (first, other);
-                while a != b {
-                    if self.depth[a as usize] >= self.depth[b as usize] {
-                        self.locked[a as usize] = true;
-                        a = self.parent[a as usize];
-                    } else {
-                        self.locked[b as usize] = true;
-                        b = self.parent[b as usize];
-                    }
-                }
+    /// A quick look before `sides_hold`: whether every part of a unit of
+    /// several parts borders something on the unit's own side of the cut.
+    /// One that does not is cut off there.
+    fn parts_held(&self) -> bool {
+        self.lone.iter().all(|&(i, from, to)| {
+            let side = self.in_sub[i as usize];
+            self.beside[from as usize..to as usize]
+                .iter()
+                .any(|&j| self.in_sub[j as usize] == side)
+        })
+    }
+
+    /// Whether each side of the cut in `in_sub` is in one piece when only
+    /// the borders between parts on the same side count.
+    fn sides_hold(&mut self) -> bool {
+        let n = *self.base.last().unwrap() as usize;
+        self.uf.clear();
+        self.uf.extend(0..n as u32);
+        let mut pieces = n;
+        for &(x, y, i, j) in &self.joins {
+            if self.in_sub[i as usize] != self.in_sub[j as usize] {
+                continue;
+            }
+            let (a, b) = (find(&mut self.uf, x), find(&mut self.uf, y));
+            if a != b {
+                self.uf[a as usize] = b;
+                pieces -= 1;
             }
         }
+        pieces == 2
     }
 
     /// Root the tree, recording a parents-first order and the population
