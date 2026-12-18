@@ -121,9 +121,9 @@ struct SearchArgs {
     /// --seat-margin: linear, linear_quadratic, quadratic or exponential
     #[arg(long, default_value = "linear", value_name = "SHAPE")]
     unsafe_shape: String,
-    /// Require exactly this many competitive districts, and every other
-    /// district outside the competitive range. With --target-seats too,
-    /// these are counted apart from both parties' seats
+    /// Aim for exactly this many competitive districts, scored by the
+    /// competitive_miss metric. With --target-seats too, these are counted
+    /// apart from both parties' seats
     #[arg(long, value_name = "N")]
     competitive_seats: Option<usize>,
     /// Winner-minus-loser gap, in percentage points, below which a seat

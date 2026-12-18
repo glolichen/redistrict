@@ -4,8 +4,8 @@
 use crate::graph::Graph;
 use crate::plan::{Plan, StatScratch, pop_bounds};
 use crate::score::{
-    Baseline, COMPETITIVE_MISS, CUT_EDGES, Limit, METRICS, MetricVec, NM, Objective, POLSBY_POPPER,
-    SEAT_MISS, Shape, metric_index,
+    Baseline, CUT_EDGES, Limit, METRICS, MetricVec, NM, Objective, POLSBY_POPPER, SEAT_MISS, Shape,
+    metric_index,
 };
 use crate::search::{
     self, BaselineRun, BaselineStage, ChainRun, SearchConfig, SharedStart, Strategy,
@@ -31,10 +31,8 @@ pub struct Settings {
     /// How the unsafe-seat penalty grows with a seat's shortfall: linear,
     /// linear_quadratic, quadratic or exponential.
     pub unsafe_shape: String,
-    /// Districts that must be competitive: exactly this many inside the
-    /// competitive range and every other outside it. With target_seats as
-    /// well, these are counted apart from both parties' seats, so the seats
-    /// left over are the second party's and must be on its side of the range.
+    /// Districts that should be competitive. With target_seats as well,
+    /// these are counted apart from both parties' seats.
     pub competitive_seats: Option<usize>,
     /// Lead, in percentage points, below which a seat is competitive.
     pub competitive_margin: f64,
@@ -137,15 +135,6 @@ impl Settings {
             }
             limits.push(Limit {
                 metric: SEAT_MISS,
-                upper: true,
-                value: 0.0,
-            });
-        }
-        // A number of competitive seats is a requirement too. The checks on
-        // it are in `search_config`.
-        if self.competitive_seats.is_some() {
-            limits.push(Limit {
-                metric: COMPETITIVE_MISS,
                 upper: true,
                 value: 0.0,
             });

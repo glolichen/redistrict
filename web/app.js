@@ -25,6 +25,10 @@ const GOALS = [
     name: "margin_miss", label: "Unsafe seats penalty", main: 10, digits: 3,
     about: "Charges every seat that leads by less than the safe-seat margin, by how far short it is. Competitive seats you asked for are exempt. At 0 the safe-seat margin only colours the map.",
   },
+  {
+    name: "competitive_miss", label: "Competitive miss penalty", main: 5, digits: 3, needs: "competitive_seats",
+    about: "Charges a plan for missing the number in Competitive seats: the seats meant to be competitive by how far outside the range they are, every other seat by how far inside it. Does nothing while Competitive seats is empty.",
+  },
   { name: "cut_edges", label: "Cut borders", digits: 3 },
   { name: "county_entropy", label: "County split entropy", digits: 3 },
   { name: "pop_deviation", label: "Population deviation", digits: 2, percent: true },
@@ -33,7 +37,6 @@ const GOALS = [
   { name: "disproportion", label: "Disproportion", digits: 3 },
   { name: "competitiveness", label: "Competitiveness", digits: 3 },
   { name: "seat_miss", label: "Seat requirement miss", digits: 3, fixed: true, needs: "target_seats" },
-  { name: "competitive_miss", label: "Competitive requirement miss", digits: 3, fixed: true, needs: "competitive_seats" },
 ];
 
 const OFFICES = {
@@ -254,7 +257,7 @@ function drawSplit() {
 
 function readSettings() {
   const form = $("controls");
-  // A competitive seats requirement needs to know what counts as competitive.
+  // A competitive seats goal needs to know what counts as competitive.
   const close = $("competitive-seats").value.trim();
   const [from, to] = [$("competitive-from"), $("competitive-to")];
   from.required = to.required = close !== "";
@@ -262,7 +265,7 @@ function readSettings() {
   if (from.value.trim() !== "" && to.value.trim() !== "") {
     const width = Number(to.value) - Number(from.value);
     if (width < 0) to.setCustomValidity("The range runs from the lower margin to the higher one.");
-    else if (close !== "" && width < 1) to.setCustomValidity("With a number in Competitive seats, the range must be at least a point wide.");
+    else if (close !== "" && width < 1) to.setCustomValidity("With a competitive seats goal, the range must be at least a point wide.");
   }
   for (const input of form.querySelectorAll("details :invalid")) input.closest("details").open = true;
   if (!form.reportValidity()) return null;
@@ -292,25 +295,12 @@ function readSettings() {
   };
 }
 
-/**
- * The settings as the engine gets them. The page shows margins to a tenth
- * of a point and calls a seat competitive when the margin shown is strictly
- * inside the range. That is the range a twentieth of a point narrower at
- * each end, which is what the engine is asked for, so that a plan it says
- * has the required competitive seats also shows that many.
- */
-function forEngine(settings) {
-  if (!settings.competitive_range) return settings;
-  const [from, to] = settings.competitive_range;
-  return { ...settings, competitive_range: [from + 0.05, to - 0.05] };
-}
-
 function start() {
   if (!state) return;
   const settings = readSettings();
   if (!settings) return;
   stop();
-  const text = JSON.stringify(forEngine(settings));
+  const text = JSON.stringify(settings);
   const mine = {
     settings,
     election: $("election").value, // the one the search scores against
@@ -580,14 +570,14 @@ function render(mine) {
       button.textContent = `Best (#${best + 1}: ${worth})`;
       button.title = top.feasible
         ? `Follows whichever chain has the highest reward, now chain ${best + 1} at ${top.reward.toFixed(3)}.`
-        : "Follows whichever chain is closest to the seat requirements. None meets them yet.";
+        : "Follows whichever chain is closest to the seat requirement. None meets it yet.";
     }
     else button.textContent = s ? `${i + 1}: ${s.feasible ? s.reward.toFixed(2) : "not met"}` : `${i + 1}: …`;
     if (i >= 0) {
       button.disabled = !s;
       button.title = s
         ? `Chain ${i + 1}, ${percent(s.step / s.total, 0)} done. ` +
-          (s.feasible ? `Reward ${s.reward.toFixed(3)}.` : "Its best plan does not meet the seat requirements yet.")
+          (s.feasible ? `Reward ${s.reward.toFixed(3)}.` : "Its best plan does not meet the seat requirement yet.")
         : "";
     }
   });
@@ -605,14 +595,12 @@ function render(mine) {
   }
   if (!status.feasible) {
     const where = borrowed ? ` in ${contest(mine.election).text}` : "";
-    const missed = (name) => status.metrics.find((m) => m.name === name)?.value > 0;
-    const short = [missed("seat_miss") && "Democratic seats", missed("competitive_miss") && "competitive seats"].filter((x) => x);
-    headline = `Not there yet: this plan does not have the required number of ${short.join(" or ") || "seats"}${where}. ${headline}`;
+    headline = `Not there yet: this plan does not have the required number of Democratic and Republican seats${where}. ${headline}`;
   }
   $("headline").textContent = headline;
   // Seats per shade, in the legend's own words.
   const wanted = mine.settings.competitive_seats;
-  const goal = wanted === null ? "" : ` (required: ${wanted} ${rangeText(mine.settings.competitive_range)})`;
+  const goal = wanted === null ? "" : ` (goal: ${wanted} ${rangeText(mine.settings.competitive_range)})`;
   const side = (party) =>
     bands(cut, party)
       .map((r, i) => r && `${stands.filter((s) => s.party === party && s.shade === i).length} by ${r}`)
