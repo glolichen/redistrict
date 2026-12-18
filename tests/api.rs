@@ -3,7 +3,7 @@
 
 use redistrict::api::{self, Settings};
 use redistrict::graph::Graph;
-use redistrict::score::{COUNTY_SPLITS, CUT_EDGES, NM, POLSBY_POPPER, SEAT_MISS};
+use redistrict::score::{COMPETITIVE_MISS, COUNTY_SPLITS, CUT_EDGES, NM, POLSBY_POPPER, SEAT_MISS};
 use redistrict::search::{self, BaselineRun, BaselineStage, ChainRun, SharedStart, Strategy};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -132,6 +132,17 @@ fn settings_fill_in_defaults_and_refuse_what_they_do_not_know() {
     let cfg = s.search_config(&g).unwrap();
     assert!((cfg.competitive_range.0 + 0.03).abs() < 1e-12);
     assert!((cfg.competitive_range.1 - 0.07).abs() < 1e-12);
+    // A number of competitive seats is a requirement, as a seat target is.
+    let obj = s
+        .objective(
+            &g,
+            search::baseline(&g, &cfg, 300, &SharedStart::new()).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        obj.limits.iter().map(|l| l.metric).collect::<Vec<_>>(),
+        vec![COMPETITIVE_MISS]
+    );
 
     for bad in [
         r#"{"districts": 4, "stepz": 10}"#,
