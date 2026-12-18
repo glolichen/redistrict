@@ -24,7 +24,7 @@ const FONT = "system-ui, -apple-system, 'Segoe UI', sans-serif";
 // pixel for a place name, which is set in semi-bold (bold, where the font
 // has no semi-bold).
 const HALO = "#ffffff";
-const NAME_FONT = `600 11.5px ${FONT}`;
+const NAME_FONT = `600 12.5px ${FONT}`;
 const NAME_HALO = 2;
 const NUMBER_HALO = 2.4;
 // How many of a state's biggest places get space before district numbers do.
