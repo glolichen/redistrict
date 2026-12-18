@@ -19,6 +19,12 @@ const HEAVY_LINES = 12000;
 const SETTLE_MS = 180;
 const EMPTY = "#e7e7e7";
 const FONT = "system-ui, -apple-system, 'Segoe UI', sans-serif";
+// Labels get a white outline so that they read over the darkest districts.
+// The line is centred on the letter's edge, so half its width shows: one
+// pixel or so, enough to read by without blotting out the map around a name.
+const HALO = "#ffffff";
+const NAME_HALO = 2;
+const NUMBER_HALO = 2.4;
 // How many of a state's biggest places get space before district numbers do.
 const MAJOR_PLACES = 6;
 
@@ -601,8 +607,9 @@ export class DistrictMap {
       // District numbers, wherever the district is big enough on screen to hold one.
       ctx.font = `700 13px ${FONT}`;
       ctx.textAlign = "center";
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = "#ffffff";
+      ctx.lineJoin = "round";
+      ctx.lineWidth = NUMBER_HALO;
+      ctx.strokeStyle = HALO;
       ctx.fillStyle = INK;
       this.plan.boxes.forEach((b, d) => {
         if ((b[2] - b[0]) * k < 26 || (b[3] - b[1]) * k < 20) return;
@@ -618,16 +625,17 @@ export class DistrictMap {
 
     names.push(...this._placeNames(ctx, taken, width, height, MAJOR_PLACES, considered, room - names.length));
     ctx.font = `11.5px ${FONT}`;
-    ctx.strokeStyle = "#ffffff";
-    ctx.fillStyle = "#333333";
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = HALO;
+    ctx.fillStyle = "#222222";
     for (const [name, px, py, align, tx, ty] of names) {
       ctx.textAlign = align;
-      ctx.lineWidth = 3;
+      ctx.lineWidth = NAME_HALO;
       ctx.strokeText(name, tx, ty);
       ctx.fillText(name, tx, ty);
       ctx.beginPath();
       ctx.arc(px, py, 2.25, 0, 2 * Math.PI);
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 1;
       ctx.stroke();
       ctx.fill();
     }
