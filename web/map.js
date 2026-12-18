@@ -20,10 +20,12 @@ const SETTLE_MS = 180;
 const EMPTY = "#e7e7e7";
 const FONT = "system-ui, -apple-system, 'Segoe UI', sans-serif";
 // Labels get a white outline so that they read over the darkest districts.
-// The line is centred on the letter's edge, so half its width shows: one
-// pixel or so, enough to read by without blotting out the map around a name.
+// The line is centred on the letter's edge, so half its width shows: under
+// a pixel for a place name, which is set a little heavier than plain text
+// so that it holds up with so little behind it.
 const HALO = "#ffffff";
-const NAME_HALO = 2;
+const NAME_FONT = `500 11.5px ${FONT}`;
+const NAME_HALO = 1.5;
 const NUMBER_HALO = 2.4;
 // How many of a state's biggest places get space before district numbers do.
 const MAJOR_PLACES = 6;
@@ -624,7 +626,7 @@ export class DistrictMap {
     }
 
     names.push(...this._placeNames(ctx, taken, width, height, MAJOR_PLACES, considered, room - names.length));
-    ctx.font = `11.5px ${FONT}`;
+    ctx.font = NAME_FONT;
     ctx.lineJoin = "round";
     ctx.strokeStyle = HALO;
     ctx.fillStyle = "#222222";
@@ -649,7 +651,7 @@ export class DistrictMap {
   _placeNames(ctx, taken, width, height, from, to, room) {
     const { k, x, y } = this.view;
     const inside = (b) => b[0] >= 0 && b[1] >= 0 && b[2] <= width && b[3] <= height;
-    ctx.font = `11.5px ${FONT}`;
+    ctx.font = NAME_FONT;
     const placed = [];
     for (let i = from; i < Math.min(to, this.places.length) && placed.length < room; i++) {
       const p = this.places[i];
