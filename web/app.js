@@ -429,7 +429,7 @@ function margins() {
 function rangeText([from, to]) {
   if (from === -to) return `under ${points(to)}`;
   const lead = (m) => (m < 0 ? `D+${points(-m)}` : m > 0 ? `R+${points(m)}` : "even");
-  return `from ${lead(from)} to ${lead(to)}`;
+  return `${lead(from)} to ${lead(to)}`;
 }
 
 /** A number of points, to at most one decimal. */
@@ -446,7 +446,7 @@ function bands(cut, party) {
   const c0 = Math.max(0, party === "D" ? -to : from);
   const c1 = Math.max(c0, party === "D" ? -from : to);
   const words = (lo, hi) =>
-    hi === Infinity ? `${points(lo)}+` : lo === 0 ? `under ${points(hi)}` : `${points(lo)}–${points(hi)}`;
+    hi === Infinity ? `${points(lo)}+` : lo === 0 ? `<${points(hi)}` : `${points(lo)}–${points(hi)}`;
   return [
     [2 * cut.safe, Infinity],
     [cut.safe, 2 * cut.safe],
