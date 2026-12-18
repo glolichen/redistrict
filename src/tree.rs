@@ -20,6 +20,9 @@ pub struct TreeWork {
     parent: Vec<u32>,
     subpop: Vec<u64>,
     subhome: Vec<u32>,
+    /// Units put into spanning trees so far: a measure of work done that
+    /// does not depend on the machine, for callers that ration their effort.
+    pub work: u64,
     cuts: Vec<(u32, bool)>,
     in_sub: Vec<bool>,
 }
@@ -48,6 +51,7 @@ impl TreeWork {
             parent: Vec::new(),
             subpop: Vec::new(),
             subhome: Vec::new(),
+            work: 0,
             cuts: Vec::new(),
             in_sub: Vec::new(),
         }
@@ -108,6 +112,7 @@ impl TreeWork {
 
         let within = |r: (u64, u64), x: u64| r.0 <= x && x <= r.1;
         for _ in 0..max_tries {
+            self.work += n as u64;
             if !self.random_tree(n, county_bias, rng) {
                 return None; // region is not connected
             }

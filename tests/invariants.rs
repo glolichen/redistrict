@@ -87,7 +87,7 @@ fn loose_plans_tighten_to_a_strict_tolerance() {
         );
         let tight = mover
             .tighten(&g, loose, 0.005, 0.0, &mut rng)
-            .unwrap_or_else(|| panic!("could not tighten {k} districts"));
+            .unwrap_or_else(|_| panic!("could not tighten {k} districts"));
         tight.check(&g, lo, hi).unwrap();
     }
 }

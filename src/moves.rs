@@ -52,6 +52,11 @@ impl Mover {
         }
     }
 
+    /// Work done so far, in units put into spanning trees.
+    pub fn work(&self) -> u64 {
+        self.tree.work
+    }
+
     /// A random edge whose ends lie in different districts, as (u, v).
     fn random_cut_edge(g: &Graph, plan: &Plan, rng: &mut Rng) -> Option<(u32, u32)> {
         if plan.k < 2 {
@@ -287,8 +292,17 @@ impl Mover {
         rng: &mut Rng,
     ) -> Result<Plan, String> {
         check_count(g, k)?;
+        let ideal = g.total_pop as f64 / k as f64;
+        let began = self.tree.work;
         let mut loose = tol * 2.0;
+        // The smallest tolerance that some plan reached, if any plan was built.
+        let mut closest = f64::INFINITY;
         for round in 0..SEED_ROUNDS {
+            // Rounds are rationed by work done, not counted, so that a map
+            // where each round is cheap gets many and a costly one few.
+            if round >= 2 && self.tree.work - began > SEED_WORK {
+                break;
+            }
             if let Some(plan) = self.seed_sturdy(g, k, tol, county_bias, rng) {
                 return Ok(plan);
             }
@@ -305,15 +319,45 @@ impl Mover {
                 }
                 loose *= 2.0;
             };
-            if let Some(plan) = plan.and_then(|p| self.tighten(g, p, tol, county_bias, rng)) {
-                return Ok(plan);
+            match plan.map(|p| self.tighten(g, p, tol, county_bias, rng)) {
+                Some(Ok(plan)) => return Ok(plan),
+                Some(Err(near)) => {
+                    let worst = near
+                        .stats
+                        .iter()
+                        .map(|s| (s.pop as f64 - ideal).abs() / ideal)
+                        .fold(0.0, f64::max);
+                    closest = closest.min(worst);
+                }
+                None => {}
             }
         }
-        // The limit as a percentage without rounding noise: 0.0035 is "0.35".
-        let percent = format!("{:.3}", tol * 100.0);
-        let percent = percent.trim_end_matches('0').trim_end_matches('.');
+        // Percentages without rounding noise: 0.0035 is "0.35". The closest
+        // result is rounded up to two figures, which leaves a little room:
+        // a plan that close was found once, not one that is easy to find.
+        let percent = |x: f64, up: bool| {
+            let mut x = x * 100.0;
+            if up {
+                let mut step = 0.001;
+                while x / step >= 100.0 {
+                    step *= 10.0;
+                }
+                x = (x / step).ceil() * step;
+            }
+            let text = format!("{x:.3}");
+            text.trim_end_matches('0').trim_end_matches('.').to_string()
+        };
+        let advice = if closest.is_finite() {
+            format!(
+                "The closest plan found was within about ±{}%: allow that much, or ask for fewer districts",
+                percent(closest, true)
+            )
+        } else {
+            "The units are too large to balance anywhere near that finely: allow a much wider population range, or ask for fewer districts".to_string()
+        };
         Err(format!(
-            "could not build a starting plan with {k} districts within ±{percent}% of equal population. The units may be too large to balance that finely: allow a wider population range, or ask for fewer districts"
+            "could not build a starting plan with {k} districts within ±{}% of equal population. {advice}",
+            percent(tol, false)
         ))
     }
 
@@ -355,8 +399,9 @@ impl Mover {
         Some(Plan::from_assignment(g, k, job.assign, &mut self.stat))
     }
 
-    /// Bring every district of `plan` within `tol` of equal population, or
-    /// `None` if that stops helping. Two tools take turns:
+    /// Bring every district of `plan` within `tol` of equal population. If
+    /// that stops helping, the plan comes back as the error, as close as it
+    /// got. Three tools take turns:
     /// - `even_out` redraws neighbouring pairs so that an excess spreads
     ///   out, which does the bulk of the work;
     /// - `sweep` then takes each district still out of range and walks its
@@ -373,14 +418,14 @@ impl Mover {
         tol: f64,
         county_bias: f64,
         rng: &mut Rng,
-    ) -> Option<Plan> {
+    ) -> Result<Plan, Plan> {
         let range = pop_bounds(g, plan.k, tol);
         let mut failed = 0;
         for _ in 0..TIGHTEN_ROUNDS {
             self.even_out(g, &mut plan, range, county_bias, rng);
             let before = excess(&plan, range);
             if before == 0 {
-                return Some(plan);
+                return Ok(plan);
             }
             // Worst first. A sweep is kept only if it leaves fewer people
             // out of range than there were.
@@ -392,7 +437,7 @@ impl Mover {
             // Sweeps mend a few stragglers. With many districts still out,
             // the units are too coarse for this plan to be worth the work.
             if out.len() > SWEEP_MOST {
-                return None;
+                return Err(plan);
             }
             for (_, d) in out {
                 if outside(plan.stats[d].pop, range) == 0 {
@@ -414,14 +459,14 @@ impl Mover {
             }
             let after = excess(&plan, range);
             if after == 0 {
-                return Some(plan);
+                return Ok(plan);
             }
             failed = if after < before { 0 } else { failed + 1 };
             if failed == TIGHTEN_FAILED {
-                return None;
+                return Err(plan);
             }
         }
-        None
+        Err(plan)
     }
 
     /// Passes over the neighbouring pairs, most unequal first, cutting each
@@ -966,8 +1011,11 @@ impl Mover {
 /// `seed_sturdy`: a region's allowed error as a share of what its two halves
 /// may be off by together. Below 1 so that a cut always has room left.
 const STURDY_SHARE: f64 = 0.6;
-/// Times `seed` tries careful halving, with loosen-and-tighten every other time.
-const SEED_ROUNDS: usize = 10;
+/// Rounds of careful halving, with loosen-and-tighten every other round, at most.
+const SEED_ROUNDS: usize = 60;
+/// Work `seed_hard` may spend before it stops starting new rounds, in units
+/// put into spanning trees (see `TreeWork::work`).
+const SEED_WORK: u64 = 300_000_000;
 /// The loosest tolerance a plan is built at before tightening.
 const LOOSEST: f64 = 0.5;
 /// `tighten`: rounds of evening out followed by sweeps, at most.
