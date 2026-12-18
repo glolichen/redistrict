@@ -32,6 +32,62 @@ pub struct Graph {
     pub total_pop: u64,
     /// False when the input had no areas or border lengths.
     pub has_geometry: bool,
+    /// Units drawn as several parts that do not touch each other, if there
+    /// are any: `None` when every unit is in one part.
+    pub parts: Option<Parts>,
+}
+
+/// Which part of a unit each border touches, where units come in several
+/// parts that do not touch each other. A district is only in one piece on
+/// the map if its parts connect through borders: two parts of the same unit
+/// are not joined just by being the same unit.
+///
+/// Parts are numbered across the whole graph, each unit's in a row.
+#[derive(Clone, Debug)]
+pub struct Parts {
+    /// Parts of unit `v` are `first[v]..first[v + 1]`.
+    pub first: Vec<u32>,
+    /// The unit each part belongs to.
+    pub unit: Vec<u32>,
+    /// Compressed adjacency over parts, as `offsets`/`nbrs` are over units.
+    pub offsets: Vec<u32>,
+    pub nbrs: Vec<u32>,
+}
+
+impl Parts {
+    #[inline]
+    pub fn of(&self, v: u32) -> std::ops::Range<u32> {
+        self.first[v as usize]..self.first[v as usize + 1]
+    }
+
+    #[inline]
+    pub fn count(&self, v: u32) -> u32 {
+        self.first[v as usize + 1] - self.first[v as usize]
+    }
+
+    #[inline]
+    pub fn neighbors(&self, p: u32) -> &[u32] {
+        &self.nbrs[self.offsets[p as usize] as usize..self.offsets[p as usize + 1] as usize]
+    }
+
+    pub fn len(&self) -> usize {
+        self.unit.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.unit.is_empty()
+    }
+}
+
+/// Parts as a graph file gives them, for `Graph::build_parts`.
+#[derive(Clone, Debug, Default)]
+pub struct PartData {
+    /// How many parts each unit has; at least 1.
+    pub count: Vec<u32>,
+    /// (unit, its part, neighbouring unit, its part), parts numbered from 0
+    /// within their unit: the parts that a border between two units joins.
+    /// A border between two one-part units needs no entry.
+    pub joins: Vec<(u32, u32, u32, u32)>,
 }
 
 pub struct NodeData {
@@ -45,7 +101,16 @@ pub struct NodeData {
 }
 
 impl Graph {
-    pub fn build(nodes: NodeData, mut edge_list: Vec<(u32, u32, f64)>) -> Result<Graph, String> {
+    pub fn build(nodes: NodeData, edge_list: Vec<(u32, u32, f64)>) -> Result<Graph, String> {
+        Graph::build_parts(nodes, edge_list, None)
+    }
+
+    /// As `build`, for units that come in several parts.
+    pub fn build_parts(
+        nodes: NodeData,
+        mut edge_list: Vec<(u32, u32, f64)>,
+        parts: Option<PartData>,
+    ) -> Result<Graph, String> {
         let n = nodes.ids.len();
         if n == 0 {
             return Err("graph has no nodes".into());
@@ -94,12 +159,17 @@ impl Graph {
         }
         let total_pop = nodes.pop.iter().sum();
 
+        let edges: Vec<(u32, u32)> = edge_list.iter().map(|&(u, v, _)| (u, v)).collect();
+        let parts = match parts {
+            Some(data) => Parts::build(n, &edges, data)?,
+            None => None,
+        };
         let g = Graph {
             ids: nodes.ids,
             offsets,
             nbrs,
             nbr_len,
-            edges: edge_list.iter().map(|&(u, v, _)| (u, v)).collect(),
+            edges,
             pop: nodes.pop,
             area: nodes.area,
             ext_perim: nodes.ext_perim,
@@ -109,6 +179,7 @@ impl Graph {
             elections: nodes.elections,
             total_pop,
             has_geometry: nodes.has_geometry,
+            parts,
         };
         let comps = g.component_sizes();
         if comps.len() > 1 {
@@ -119,6 +190,16 @@ impl Graph {
                 shown.join(", "),
                 if comps.len() > 8 { ", ..." } else { "" }
             ));
+        }
+        if let Some(p) = &g.parts {
+            let reached = p.reach(0, |_| true);
+            if reached != p.len() {
+                return Err(format!(
+                    "graph is not connected once the separate parts of units are told apart: {} of {} parts cannot be reached from the rest. Each part needs a border of its own.",
+                    p.len() - reached,
+                    p.len()
+                ));
+            }
         }
         Ok(g)
     }
@@ -240,8 +321,127 @@ impl Graph {
     }
 }
 
-/// First bytes of a packed graph file.
+impl Parts {
+    /// `None` if every unit has one part.
+    fn build(n: usize, edges: &[(u32, u32)], data: PartData) -> Result<Option<Parts>, String> {
+        if data.count.len() != n {
+            return Err("the list of parts does not match the nodes".into());
+        }
+        if data.count.iter().all(|&c| c == 1) {
+            return Ok(None);
+        }
+        if data.count.contains(&0) {
+            return Err("a unit has no parts at all".into());
+        }
+        let mut first = Vec::with_capacity(n + 1);
+        let mut unit = Vec::new();
+        first.push(0u32);
+        for (v, &c) in data.count.iter().enumerate() {
+            unit.extend(std::iter::repeat_n(v as u32, c as usize));
+            first.push(unit.len() as u32);
+        }
+        // Borders between parts. One between two one-part units is implied.
+        let mut pairs: Vec<(u32, u32)> = Vec::new();
+        let mut named: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
+        for &(u, pu, v, pv) in &data.joins {
+            let (u, pu, v, pv) = if u < v {
+                (u, pu, v, pv)
+            } else {
+                (v, pv, u, pu)
+            };
+            if u as usize >= n || v as usize >= n || u == v {
+                return Err(format!("a border between parts names units {u} and {v}"));
+            }
+            if pu >= data.count[u as usize] || pv >= data.count[v as usize] {
+                return Err(format!(
+                    "a border between units {u} and {v} names a part that does not exist"
+                ));
+            }
+            if edges.binary_search(&(u, v)).is_err() {
+                return Err(format!(
+                    "parts of units {u} and {v} are joined, but the units share no border"
+                ));
+            }
+            named.insert((u, v));
+            pairs.push((first[u as usize] + pu, first[v as usize] + pv));
+        }
+        for &(u, v) in edges {
+            if data.count[u as usize] == 1 && data.count[v as usize] == 1 {
+                pairs.push((first[u as usize], first[v as usize]));
+            } else if !named.contains(&(u, v)) {
+                return Err(format!(
+                    "units {u} and {v} share a border, but which of their parts it joins is not given"
+                ));
+            }
+        }
+        pairs.sort_unstable();
+        pairs.dedup();
+        let total = unit.len();
+        let mut offsets = vec![0u32; total + 1];
+        for &(a, b) in &pairs {
+            offsets[a as usize + 1] += 1;
+            offsets[b as usize + 1] += 1;
+        }
+        for i in 0..total {
+            offsets[i + 1] += offsets[i];
+        }
+        let mut cursor: Vec<u32> = offsets[..total].to_vec();
+        let mut nbrs = vec![0u32; pairs.len() * 2];
+        for &(a, b) in &pairs {
+            for (x, y) in [(a, b), (b, a)] {
+                nbrs[cursor[x as usize] as usize] = y;
+                cursor[x as usize] += 1;
+            }
+        }
+        Ok(Some(Parts {
+            first,
+            unit,
+            offsets,
+            nbrs,
+        }))
+    }
+
+    /// How many parts can be reached from part `start` through borders,
+    /// keeping to units that `allowed` accepts.
+    pub fn reach(&self, start: u32, allowed: impl Fn(u32) -> bool) -> usize {
+        let mut seen = vec![false; self.len()];
+        let mut stack = vec![start];
+        seen[start as usize] = true;
+        let mut reached = 0;
+        while let Some(p) = stack.pop() {
+            reached += 1;
+            for &q in self.neighbors(p) {
+                if !seen[q as usize] && allowed(self.unit[q as usize]) {
+                    seen[q as usize] = true;
+                    stack.push(q);
+                }
+            }
+        }
+        reached
+    }
+
+    /// The borders between parts, as `PartData::joins` lists them: every
+    /// border that touches a unit of several parts, once.
+    pub fn joins(&self) -> Vec<(u32, u32, u32, u32)> {
+        let mut out = Vec::new();
+        for p in 0..self.len() as u32 {
+            let u = self.unit[p as usize];
+            for &q in self.neighbors(p) {
+                let v = self.unit[q as usize];
+                if u < v && (self.count(u) > 1 || self.count(v) > 1) {
+                    out.push((u, p - self.first[u as usize], v, q - self.first[v as usize]));
+                }
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+}
+
+/// First bytes of a packed graph file, and of one that also says which
+/// parts of its units each border joins.
 pub const PACKED_MAGIC: &[u8; 4] = b"RDG1";
+pub const PACKED_PARTS_MAGIC: &[u8; 4] = b"RDG2";
 
 struct Reader<'a> {
     bytes: &'a [u8],
@@ -298,7 +498,7 @@ fn put_text(out: &mut Vec<u8>, s: &str) {
 
 impl Graph {
     pub fn is_packed(bytes: &[u8]) -> bool {
-        bytes.starts_with(PACKED_MAGIC)
+        bytes.starts_with(PACKED_MAGIC) || bytes.starts_with(PACKED_PARTS_MAGIC)
     }
 
     /// Serialize to the compact binary form used on the web: only what the
@@ -307,7 +507,11 @@ impl Graph {
     pub fn to_bytes(&self) -> Vec<u8> {
         let n = self.n();
         let mut out = Vec::new();
-        out.extend_from_slice(PACKED_MAGIC);
+        out.extend_from_slice(if self.parts.is_some() {
+            PACKED_PARTS_MAGIC
+        } else {
+            PACKED_MAGIC
+        });
         for x in [
             n as u32,
             self.edges.len() as u32,
@@ -358,6 +562,23 @@ impl Graph {
                 }
             }
         }
+        if let Some(p) = &self.parts {
+            // Units of several parts with how many, then the borders that
+            // touch them.
+            let multi: Vec<u32> = (0..n as u32).filter(|&v| p.count(v) > 1).collect();
+            out.extend_from_slice(&(multi.len() as u32).to_le_bytes());
+            for &v in &multi {
+                out.extend_from_slice(&v.to_le_bytes());
+                out.extend_from_slice(&p.count(v).to_le_bytes());
+            }
+            let joins = p.joins();
+            out.extend_from_slice(&(joins.len() as u32).to_le_bytes());
+            for (u, pu, v, pv) in joins {
+                for x in [u, pu, v, pv] {
+                    out.extend_from_slice(&x.to_le_bytes());
+                }
+            }
+        }
         out
     }
 
@@ -365,6 +586,7 @@ impl Graph {
         if !Graph::is_packed(bytes) {
             return Err("not a packed graph file".into());
         }
+        let has_parts = bytes.starts_with(PACKED_PARTS_MAGIC);
         let mut r = Reader { bytes, at: 4 };
         let (n, m, ne, has_geometry) = (
             r.u32()? as usize,
@@ -395,7 +617,27 @@ impl Graph {
         let edges = (0..m)
             .map(|i| (ends[2 * i], ends[2 * i + 1], lens[i]))
             .collect();
-        Graph::build(
+        let parts = if has_parts {
+            let mut count = vec![1u32; n];
+            let multi = r.u32()? as usize;
+            for pair in r.u32s(2 * multi)?.as_chunks::<2>().0 {
+                *count
+                    .get_mut(pair[0] as usize)
+                    .ok_or("packed graph names a unit that does not exist")? = pair[1];
+            }
+            let joins = r.u32()? as usize;
+            let joins = r
+                .u32s(4 * joins)?
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|j| (j[0], j[1], j[2], j[3]))
+                .collect();
+            Some(PartData { count, joins })
+        } else {
+            None
+        };
+        Graph::build_parts(
             NodeData {
                 ids,
                 pop,
@@ -406,6 +648,7 @@ impl Graph {
                 has_geometry,
             },
             edges,
+            parts,
         )
     }
 

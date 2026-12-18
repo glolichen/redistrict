@@ -37,6 +37,8 @@ pub struct Mover {
     region: Vec<u32>,
     visit: Vec<u32>,
     visit_cur: u32,
+    /// As `visit`, over the parts of units, where a graph has them.
+    part_visit: Vec<u32>,
     queue: Vec<u32>,
 }
 
@@ -48,6 +50,7 @@ impl Mover {
             region: Vec::new(),
             visit: vec![0; g.n()],
             visit_cur: 0,
+            part_visit: vec![0; g.parts.as_ref().map_or(0, |p| p.len())],
             queue: Vec::new(),
         }
     }
@@ -145,7 +148,7 @@ impl Mover {
         {
             return None;
         }
-        if !self.connected_without(g, plan, u, a) {
+        if !self.connected_without(g, plan, u, a) || !Self::joins_whole(g, plan, u, b) {
             return None;
         }
         let nodes_a: Vec<u32> = plan.members[a]
@@ -167,20 +170,44 @@ impl Mover {
         })
     }
 
+    /// A fresh mark for `visit` and `part_visit`.
+    fn next_mark(&mut self) -> u32 {
+        // The last value is kept free: `parts_connected_without` marks with it.
+        if self.visit_cur >= u32::MAX - 1 {
+            self.visit.fill(0);
+            self.part_visit.fill(0);
+            self.visit_cur = 0;
+        }
+        self.visit_cur += 1;
+        self.visit_cur
+    }
+
+    /// Would unit `u` sit in district `d` in one piece with it? A unit of
+    /// several parts does only if each part borders the district itself:
+    /// the parts do not hold on to each other.
+    fn joins_whole(g: &Graph, plan: &Plan, u: u32, d: usize) -> bool {
+        let Some(p) = g.parts.as_ref().filter(|p| p.count(u) > 1) else {
+            return true;
+        };
+        p.of(u).all(|a| {
+            p.neighbors(a)
+                .iter()
+                .any(|&b| plan.assign[p.unit[b as usize] as usize] as usize == d)
+        })
+    }
+
     /// Would district `d` stay connected if node `u` left it? Searches outward
     /// from one of `u`'s neighbors in `d` and stops as soon as the rest are found.
     fn connected_without(&mut self, g: &Graph, plan: &Plan, u: u32, d: usize) -> bool {
+        if let Some(p) = &g.parts {
+            return self.parts_connected_without(p, plan, u, d);
+        }
         let in_d = |n: u32| plan.assign[n as usize] as usize == d;
         let mut targets = g.neighbors(u).iter().filter(|&&n| in_d(n)).count();
         if targets <= 1 {
             return targets == 1;
         }
-        if self.visit_cur == u32::MAX {
-            self.visit.fill(0);
-            self.visit_cur = 0;
-        }
-        self.visit_cur += 1;
-        let cur = self.visit_cur;
+        let cur = self.next_mark();
         // Mark u as visited so the search cannot pass through it; mark its
         // neighbors in d as targets by leaving them unvisited and counting.
         self.visit[u as usize] = cur;
@@ -877,14 +904,94 @@ impl Mover {
         None
     }
 
+    /// `connected_without` where units come in several parts. The district
+    /// was whole, so it stays whole if the parts that bordered `u` can still
+    /// reach each other without it.
+    fn parts_connected_without(
+        &mut self,
+        p: &crate::graph::Parts,
+        plan: &Plan,
+        u: u32,
+        d: usize,
+    ) -> bool {
+        let cur = self.next_mark();
+        let in_d = |part: u32| {
+            let v = p.unit[part as usize];
+            v != u && plan.assign[v as usize] as usize == d
+        };
+        // The parts beside `u`, marked as wanted and counted.
+        const WANTED: u32 = u32::MAX;
+        let mut targets = 0;
+        let mut start = None;
+        for a in p.of(u) {
+            for &b in p.neighbors(a) {
+                if in_d(b) && self.part_visit[b as usize] != WANTED {
+                    self.part_visit[b as usize] = WANTED;
+                    targets += 1;
+                    start = Some(b);
+                }
+            }
+        }
+        let unmark = |visit: &mut [u32]| {
+            for a in p.of(u) {
+                for &b in p.neighbors(a) {
+                    if visit[b as usize] == WANTED {
+                        visit[b as usize] = 0;
+                    }
+                }
+            }
+        };
+        let Some(start) = start else {
+            return false;
+        };
+        self.part_visit[start as usize] = cur;
+        targets -= 1;
+        self.queue.clear();
+        self.queue.push(start);
+        let mut head = 0;
+        while targets > 0 && head < self.queue.len() {
+            let x = self.queue[head];
+            head += 1;
+            for &y in p.neighbors(x) {
+                let seen = self.part_visit[y as usize];
+                if seen != cur && in_d(y) {
+                    if seen == WANTED {
+                        targets -= 1;
+                    }
+                    self.part_visit[y as usize] = cur;
+                    self.queue.push(y);
+                }
+            }
+        }
+        unmark(&mut self.part_visit);
+        targets == 0
+    }
+
     /// Are `nodes`, all assigned to district `d`, in one connected piece?
     fn connected(&mut self, g: &Graph, plan: &Plan, nodes: &[u32], d: usize) -> bool {
-        if self.visit_cur == u32::MAX {
-            self.visit.fill(0);
-            self.visit_cur = 0;
+        if let Some(p) = &g.parts {
+            let cur = self.next_mark();
+            let start = p.first[nodes[0] as usize];
+            self.queue.clear();
+            self.queue.push(start);
+            self.part_visit[start as usize] = cur;
+            let mut head = 0;
+            while head < self.queue.len() {
+                let x = self.queue[head];
+                head += 1;
+                for &y in p.neighbors(x) {
+                    if self.part_visit[y as usize] != cur
+                        && plan.assign[p.unit[y as usize] as usize] as usize == d
+                    {
+                        self.part_visit[y as usize] = cur;
+                        self.queue.push(y);
+                    }
+                }
+            }
+            let parts: usize = nodes.iter().map(|&v| p.count(v) as usize).sum();
+            return self.queue.len() == parts;
         }
-        self.visit_cur += 1;
-        let cur = self.visit_cur;
+        let cur = self.next_mark();
         self.queue.clear();
         self.queue.push(nodes[0]);
         self.visit[nodes[0] as usize] = cur;

@@ -175,6 +175,19 @@ impl Plan {
                 ));
             }
             counted += m.len();
+            if let Some(p) = &g.parts {
+                // Units in several parts: the district must hold together
+                // through borders alone, part by part.
+                let parts: usize = m.iter().map(|&v| p.count(v) as usize).sum();
+                let reached = p.reach(p.first[m[0] as usize], |v| {
+                    self.assign[v as usize] as usize == d
+                });
+                if reached != parts {
+                    return Err(format!(
+                        "district {d} is not connected ({reached} of {parts} parts of its units reachable)"
+                    ));
+                }
+            }
             seen[m[0] as usize] = true;
             stack.push(m[0]);
             let mut reached = 0;

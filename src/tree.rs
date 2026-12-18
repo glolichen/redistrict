@@ -28,6 +28,15 @@ pub struct TreeWork {
     parent: Vec<u32>,
     subpop: Vec<u64>,
     subhome: Vec<u32>,
+    /// Where units come in several parts, the tree is drawn over parts:
+    /// the first tree node of each unit of `nodes`, and one past the last.
+    base: Vec<u32>,
+    /// Population of each tree node: a unit's is held by its first part.
+    weight: Vec<u64>,
+    depth: Vec<u32>,
+    /// Tree nodes whose edge to their parent must not be cut, because it
+    /// lies between two parts of one unit.
+    locked: Vec<bool>,
     /// Units put into spanning trees so far: a measure of work done that
     /// does not depend on the machine, for callers that ration their effort.
     pub work: u64,
@@ -60,6 +69,10 @@ impl TreeWork {
             parent: Vec::new(),
             subpop: Vec::new(),
             subhome: Vec::new(),
+            base: Vec::new(),
+            weight: Vec::new(),
+            depth: Vec::new(),
+            locked: Vec::new(),
             work: 0,
             watch: None,
             cuts: Vec::new(),
@@ -93,6 +106,12 @@ impl TreeWork {
     /// line is held back until every other edge has been offered to the tree.
     /// At 1 the tree is a spanning tree of each county joined by as few
     /// crossings as possible, so a cut splits at most one county.
+    ///
+    /// Where units of `nodes` come in several parts that do not touch, the
+    /// tree is drawn over parts and their borders, and no edge on the path
+    /// between two parts of one unit is cut. Each side of a cut is then
+    /// connected on the map, not just through a unit that is in two places,
+    /// and every unit is whole on one side.
     #[allow(clippy::too_many_arguments)]
     pub fn split(
         &mut self,
@@ -115,19 +134,62 @@ impl TreeWork {
         }
         self.edges.clear();
         let mut total = 0u64;
-        for (i, &v) in nodes.iter().enumerate() {
-            total += g.pop[v as usize];
-            for &u in g.neighbors(v) {
-                let j = self.local[u as usize];
-                if j != NONE && (i as u32) < j {
-                    self.edges
-                        .push((i as u32, j, g.county[v as usize] != g.county[u as usize]));
+        // The parts of the graph, if any unit here has more than one.
+        let parts = g
+            .parts
+            .as_ref()
+            .filter(|p| nodes.iter().any(|&v| p.count(v) > 1));
+        self.base.clear();
+        self.weight.clear();
+        if let Some(p) = parts {
+            for &v in nodes {
+                self.base.push(self.weight.len() as u32);
+                self.weight.push(g.pop[v as usize]);
+                self.weight
+                    .extend(std::iter::repeat_n(0, p.count(v) as usize - 1));
+            }
+            self.base.push(self.weight.len() as u32);
+            for (i, &v) in nodes.iter().enumerate() {
+                total += g.pop[v as usize];
+                for a in p.of(v) {
+                    let x = self.base[i] + (a - p.first[v as usize]);
+                    for &b in p.neighbors(a) {
+                        let u = p.unit[b as usize];
+                        let j = self.local[u as usize];
+                        if j == NONE {
+                            continue;
+                        }
+                        let y = self.base[j as usize] + (b - p.first[u as usize]);
+                        if x < y {
+                            self.edges
+                                .push((x, y, g.county[v as usize] != g.county[u as usize]));
+                        }
+                    }
+                }
+            }
+        } else {
+            for (i, &v) in nodes.iter().enumerate() {
+                total += g.pop[v as usize];
+                self.weight.push(g.pop[v as usize]);
+                for &u in g.neighbors(v) {
+                    let j = self.local[u as usize];
+                    if j != NONE && (i as u32) < j {
+                        self.edges.push((
+                            i as u32,
+                            j,
+                            g.county[v as usize] != g.county[u as usize],
+                        ));
+                    }
                 }
             }
         }
         for &v in nodes {
             self.local[v as usize] = NONE;
         }
+        // Tree nodes: parts where there are any, units otherwise.
+        let units = n;
+        let n = self.weight.len();
+        let first_of = |base: &[u32], i: usize| if base.is_empty() { i } else { base[i] as usize };
 
         let within = |r: (u64, u64), x: u64| r.0 <= x && x <= r.1;
         for _ in 0..max_tries {
@@ -141,17 +203,26 @@ impl TreeWork {
             if !self.random_tree(n, county_bias, rng) {
                 return None; // region is not connected
             }
-            self.root_tree(g, nodes, rng.below(n) as u32);
+            self.root_tree(rng.below(n) as u32);
             self.cuts.clear();
             if home > 0 {
                 // How many of the first part's members each subtree holds.
                 self.subhome.clear();
-                self.subhome.extend((0..n).map(|i| (i < home) as u32));
+                self.subhome.resize(n, 0);
+                for i in 0..home {
+                    self.subhome[first_of(&self.base, i)] = 1;
+                }
                 for &v in self.order[1..].iter().rev() {
                     self.subhome[self.parent[v as usize] as usize] += self.subhome[v as usize];
                 }
             }
+            if let Some(p) = parts {
+                self.lock_units(p, nodes);
+            }
             for &v in &self.order[1..] {
+                if parts.is_some() && self.locked[v as usize] {
+                    continue;
+                }
                 let s = self.subpop[v as usize];
                 let r = total - s;
                 let kept = if home > 0 {
@@ -194,8 +265,9 @@ impl TreeWork {
             }
             let mut sub = Vec::new();
             let mut rest = Vec::new();
+            debug_assert_eq!(nodes.len(), units);
             for (i, &v) in nodes.iter().enumerate() {
-                if self.in_sub[i] {
+                if self.in_sub[first_of(&self.base, i)] {
                     sub.push(v)
                 } else {
                     rest.push(v)
@@ -247,10 +319,39 @@ impl TreeWork {
         self.tree.len() == n - 1
     }
 
+    /// Mark every tree edge on the path between two parts of one unit: a
+    /// cut there would put the unit on both sides.
+    fn lock_units(&mut self, p: &crate::graph::Parts, nodes: &[u32]) {
+        let n = self.weight.len();
+        self.depth.clear();
+        self.depth.resize(n, 0);
+        for &v in &self.order[1..] {
+            self.depth[v as usize] = self.depth[self.parent[v as usize] as usize] + 1;
+        }
+        self.locked.clear();
+        self.locked.resize(n, false);
+        for (i, &v) in nodes.iter().enumerate() {
+            let first = self.base[i];
+            for other in first + 1..first + p.count(v) {
+                // Climb from both until they meet.
+                let (mut a, mut b) = (first, other);
+                while a != b {
+                    if self.depth[a as usize] >= self.depth[b as usize] {
+                        self.locked[a as usize] = true;
+                        a = self.parent[a as usize];
+                    } else {
+                        self.locked[b as usize] = true;
+                        b = self.parent[b as usize];
+                    }
+                }
+            }
+        }
+    }
+
     /// Root the tree, recording a parents-first order and the population
     /// hanging below each node.
-    fn root_tree(&mut self, g: &Graph, nodes: &[u32], root: u32) {
-        let n = nodes.len();
+    fn root_tree(&mut self, root: u32) {
+        let n = self.weight.len();
         self.t_off.clear();
         self.t_off.resize(n + 1, 0);
         for &(a, b) in &self.tree {
@@ -287,7 +388,7 @@ impl TreeWork {
             }
         }
         self.subpop.clear();
-        self.subpop.extend(nodes.iter().map(|&v| g.pop[v as usize]));
+        self.subpop.extend_from_slice(&self.weight);
         for &v in self.order[1..].iter().rev() {
             self.subpop[self.parent[v as usize] as usize] += self.subpop[v as usize];
         }
