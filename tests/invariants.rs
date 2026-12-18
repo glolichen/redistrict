@@ -92,6 +92,58 @@ fn loose_plans_tighten_to_a_strict_tolerance() {
     }
 }
 
+/// Where the quick builder fails, a whole search still runs: the chains
+/// share one sturdier plan and each walks away from it, so they end legal,
+/// the same on every run, and not all alike. A request that cannot be met
+/// is refused with the closest tolerance that was.
+#[test]
+fn a_search_runs_where_only_the_sturdy_builder_can_start() {
+    let g = Graph::grid(60, 40, 5, 3);
+    let mut mover = Mover::new(&g);
+    // The tightest of these tolerances at which the quick builder gives up
+    // on every try and the sturdy one does not.
+    let k = 60;
+    let tol = [0.001, 0.0015, 0.002, 0.003]
+        .into_iter()
+        .find(|&tol| {
+            (0..4).all(|s| {
+                mover
+                    .seed_plain(&g, k, tol, 0.0, &mut Rng::new(s, 0))
+                    .is_none()
+            }) && mover
+                .seed_hard(&g, k, tol, 0.0, &mut Rng::new(9, 0))
+                .is_ok()
+        })
+        .expect("no tolerance separates the two builders on this grid");
+    let mut cfg = config(
+        k,
+        Strategy::Anneal {
+            beta0: 0.5,
+            beta1: 20.0,
+        },
+    );
+    cfg.tol = tol;
+    cfg.steps = 60;
+    cfg.polish = 0;
+    let obj = objective(&g, &cfg);
+    let (lo, hi) = pop_bounds(&g, k, tol);
+    let first = search::run(&g, &cfg, &obj, |_| {}).unwrap();
+    for r in &first {
+        r.best.check(&g, lo, hi).unwrap();
+    }
+    let again = search::run(&g, &cfg, &obj, |_| {}).unwrap();
+    for (a, b) in first.iter().zip(&again) {
+        assert_eq!(a.best.assign, b.best.assign, "chain {} changed", a.chain);
+    }
+    assert_ne!(first[0].best.assign, first[1].best.assign);
+
+    let tiny = Graph::grid(6, 6, 2, 1);
+    let refused = Mover::new(&tiny)
+        .seed(&tiny, 12, 0.0001, 0.0, &mut Rng::new(1, 0))
+        .unwrap_err();
+    assert!(refused.contains("closest plan found"), "{refused}");
+}
+
 #[test]
 fn recombinations_and_flips_keep_plans_legal() {
     let g = Graph::grid(20, 20, 5, 2);

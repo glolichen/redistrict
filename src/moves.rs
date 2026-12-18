@@ -295,8 +295,14 @@ impl Mover {
         let ideal = g.total_pop as f64 / k as f64;
         let began = self.tree.work;
         let mut loose = tol * 2.0;
-        // The smallest tolerance that some plan reached, if any plan was built.
-        let mut closest = f64::INFINITY;
+        // The plan that came nearest, with the tolerance it does meet.
+        let mut nearest: Option<(f64, Plan)> = None;
+        let widest = |plan: &Plan| {
+            plan.stats
+                .iter()
+                .map(|s| (s.pop as f64 - ideal).abs() / ideal)
+                .fold(0.0, f64::max)
+        };
         for round in 0..SEED_ROUNDS {
             // Rounds are rationed by work done, not counted, so that a map
             // where each round is cheap gets many and a costly one few.
@@ -322,12 +328,10 @@ impl Mover {
             match plan.map(|p| self.tighten(g, p, tol, county_bias, rng)) {
                 Some(Ok(plan)) => return Ok(plan),
                 Some(Err(near)) => {
-                    let worst = near
-                        .stats
-                        .iter()
-                        .map(|s| (s.pop as f64 - ideal).abs() / ideal)
-                        .fold(0.0, f64::max);
-                    closest = closest.min(worst);
+                    let meets = widest(&near);
+                    if nearest.as_ref().is_none_or(|(best, _)| meets < *best) {
+                        nearest = Some((meets, near));
+                    }
                 }
                 None => {}
             }
@@ -347,7 +351,22 @@ impl Mover {
             let text = format!("{x:.3}");
             text.trim_end_matches('0').trim_end_matches('.').to_string()
         };
-        let advice = if closest.is_finite() {
+        // Say what would work. The nearest plan was tightened towards a
+        // limit it could not reach, which is not the way to get its widest
+        // district as narrow as possible, so tighten it towards a few limits
+        // in between and take the first that it does reach.
+        let closest = nearest.map(|(mut meets, near)| {
+            let mut aim = tol * NEAR_STEP;
+            while aim < meets {
+                if let Ok(plan) = self.tighten(g, near.clone(), aim, county_bias, rng) {
+                    meets = widest(&plan);
+                    break;
+                }
+                aim *= NEAR_STEP;
+            }
+            meets
+        });
+        let advice = if let Some(closest) = closest {
             format!(
                 "The closest plan found was within about ±{}%: allow that much, or ask for fewer districts",
                 percent(closest, true)
@@ -1013,6 +1032,9 @@ impl Mover {
 const STURDY_SHARE: f64 = 0.6;
 /// Rounds of careful halving, with loosen-and-tighten every other round, at most.
 const SEED_ROUNDS: usize = 60;
+/// When no plan meets the tolerance, the nearest is tightened towards limits
+/// this many times wider each time, to find one it does meet.
+const NEAR_STEP: f64 = 1.5;
 /// Work `seed_hard` may spend before it stops starting new rounds, in units
 /// put into spanning trees (see `TreeWork::work`).
 const SEED_WORK: u64 = 300_000_000;
