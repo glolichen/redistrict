@@ -20,12 +20,12 @@ const SETTLE_MS = 180;
 const EMPTY = "#e7e7e7";
 const FONT = "system-ui, -apple-system, 'Segoe UI', sans-serif";
 // Labels get a white outline so that they read over the darkest districts.
-// The line is centred on the letter's edge, so half its width shows: under
-// a pixel for a place name, which is set in semi-bold so that it holds up
-// with so little behind it (bold, where the font has no semi-bold).
+// The line is centred on the letter's edge, so half its width shows: one
+// pixel for a place name, which is set in semi-bold (bold, where the font
+// has no semi-bold).
 const HALO = "#ffffff";
 const NAME_FONT = `600 11.5px ${FONT}`;
-const NAME_HALO = 1.5;
+const NAME_HALO = 2;
 const NUMBER_HALO = 2.4;
 // How many of a state's biggest places get space before district numbers do.
 const MAJOR_PLACES = 6;
