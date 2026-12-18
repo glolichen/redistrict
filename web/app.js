@@ -243,9 +243,9 @@ function drawSplit() {
   let text = "";
   if (safe !== null && safe + (close ?? 0) > k) text = `That is more than the ${k} districts.`;
   else if (safe !== null) {
-    text = `Of ${k} districts: ${safe} Democratic safe, ${close ? `${close} competitive, ` : ""}${k - safe - (close ?? 0)} Republican safe.`;
+    text = `Of ${k} districts: ${safe} Democratic, ${close ? `${close} competitive, ` : ""}${k - safe - (close ?? 0)} Republican.`;
   } else if (close !== null && close <= k) {
-    text = `Of ${k} districts: ${close} competitive, ${k - close} safe for whichever party leads them.`;
+    text = `Of ${k} districts: ${close} competitive, ${k - close} not competitive, for whichever party leads them.`;
   } else if (close !== null) text = `That is more than the ${k} districts.`;
   $("split").textContent = text;
 }
