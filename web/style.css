@@ -156,6 +156,8 @@ input:invalid { border-color: #dc3c3d; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 
 details { margin: 6px 0; }
+/* A heading for a group of settings inside a fold. */
+.subhead { margin: 10px 0 2px; color: var(--ink-2); font-size: 12px; font-weight: 600; }
 summary { cursor: pointer; color: var(--ink-2); }
 
 .hint { margin: 4px 0 6px; color: var(--ink-2); font-size: 12.5px; }

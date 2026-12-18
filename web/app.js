@@ -284,7 +284,8 @@ function readSettings() {
     weights,
     strategy: $("strategy").value,
     burst: num("burst"),
-    beta: [num("beta0"), num("beta1")],
+    // The engine takes the inverse of each temperature.
+    beta: [1 / num("temp0"), 1 / num("temp1")],
     steps: num("steps"),
     chains: num("chains"),
     seed: num("seed"),

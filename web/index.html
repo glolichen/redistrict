@@ -85,19 +85,22 @@
           <input id="chains" type="number" min="1" max="32" step="1" required></label>
         <label title="The same seed and settings always give the same plans.">Seed
           <input id="seed" type="number" min="0" max="4294967295" step="1" value="1" required></label>
-        <label title="Annealing accepts some worse plans early on and grows stricter as it goes. Short bursts take a few unscored steps at a time and restart from the best plan seen. Each has its settings under Advanced.">Method
+        <label title="Annealing accepts some worse plans while it is hot and fewer as it cools. Short bursts take a few unscored steps at a time and restart from the best plan seen. Each has its settings under Advanced.">Method
           <select id="strategy">
             <option value="anneal">Annealing</option>
             <option value="bursts">Short bursts</option>
           </select></label>
         <details>
           <summary>Advanced</summary>
-          <label title="Annealing: how strict the search is about accepting worse plans, at the start. Lower explores more.">Strictness at start
-            <input id="beta0" type="number" min="0" step="0.1" value="0.5" required></label>
-          <label title="Annealing: strictness by the end of the run.">Strictness at end
-            <input id="beta1" type="number" min="0" step="1" value="20" required></label>
-          <label title="Short bursts: steps per burst.">Burst length
+          <p class="subhead">Annealing</p>
+          <label title="How readily the search accepts worse plans at the start. A plan worse by 1 reward point is accepted with probability e^(−1 ÷ temperature): about 61% at 2. Higher explores more.">Temperature at start
+            <input id="temp0" type="number" min="0.01" max="1000" step="0.01" value="2" required></label>
+          <label title="The temperature by the end of the run: the search cools from the start value to this one. Lower is stricter. At 0.05, a plan worse by 0.1 reward points is accepted about 14% of the time, and one worse by 1 point almost never.">Temperature at end
+            <input id="temp1" type="number" min="0.01" max="1000" step="0.01" value="0.05" required></label>
+          <p class="subhead">Short bursts</p>
+          <label title="Steps per burst: how many steps are taken freely before the search returns to the best plan seen.">Burst length
             <input id="burst" type="number" min="1" max="1000" step="1" value="10" required></label>
+          <p class="subhead">Either method</p>
           <label title="After the main search, this many attempts to improve the plan by moving single precincts across a line.">Finishing moves
             <input id="polish" type="number" min="0" max="10000000" step="100" value="0" required></label>
         </details>
