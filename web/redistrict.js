@@ -30,11 +30,18 @@ export class Redistrict {
   static async load(source) {
     source = await source;
     const module = source instanceof WebAssembly.Module ? source : await Redistrict.compile(source);
-    return new Redistrict((await WebAssembly.instantiate(module, {})).exports);
+    // The one thing the module calls back for: how far a baseline has got,
+    // from inside a call that takes a while. See BaselineRun.
+    const hooks = { stage: null };
+    const env = {
+      rd_stage: (building, fraction) => hooks.stage?.({ stage: building ? "building" : "measuring", fraction }),
+    };
+    return new Redistrict((await WebAssembly.instantiate(module, { env })).exports, hooks);
   }
 
-  constructor(exports) {
+  constructor(exports, hooks) {
     this.x = exports;
+    this.hooks = hooks;
   }
 
   // The module's memory can move whenever it grows, so views are made fresh
@@ -135,11 +142,16 @@ export class Graph {
     }
   }
 
-  /** The same measurement, a little at a time. */
-  baselineRun(settings) {
+  /**
+   * The same measurement, a little at a time. Most calls to `advance` are
+   * quick, but one that builds a hard starting plan takes seconds: `onStage`,
+   * if given, is called with what `stage` returns from inside those.
+   */
+  baselineRun(settings, onStage = null) {
     const text = typeof settings === "string" ? settings : JSON.stringify(settings);
     const rd = this.rd;
-    return new BaselineRun(rd, rd._check(rd._withText(text, (p, n) => rd.x.rd_baseline_new(this.ptr, p, n))));
+    const ptr = rd._check(rd._withText(text, (p, n) => rd.x.rd_baseline_new(this.ptr, p, n)));
+    return new BaselineRun(rd, ptr, onStage);
   }
 
   /** Start chain number `index` (0 up to settings.chains - 1). */
@@ -161,9 +173,10 @@ export class Graph {
 }
 
 export class BaselineRun {
-  constructor(rd, ptr) {
+  constructor(rd, ptr, onStage) {
     this.rd = rd;
     this.ptr = ptr;
+    this.onStage = onStage;
     /** The text to hand to `chain`, once `advance` has returned true. */
     this.result = null;
   }
@@ -174,16 +187,24 @@ export class BaselineRun {
    * which can take a few seconds.
    */
   advance(steps) {
-    const state = this.rd.x.rd_baseline_advance(this.ptr, steps);
+    this.rd.hooks.stage = this.onStage;
+    let state;
+    try {
+      state = this.rd.x.rd_baseline_advance(this.ptr, steps);
+    } finally {
+      this.rd.hooks.stage = null;
+    }
     if (state === 2) throw new Error(this.rd._resultText());
     if (state === 1) this.result = this.rd._resultText();
     return state === 1;
   }
 
   /**
-   * { stage, fraction }: "building" a hard starting plan, where fraction is
-   * the share of the effort allowed that is spent and a plan can turn up at
-   * any point, or "measuring", where it is the share of the steps taken.
+   * { stage, fraction }: "building" a starting plan, or "measuring", where
+   * fraction is the share of the steps taken. While building, fraction is 0
+   * until the quick builder has failed, and then the share of the effort
+   * allowed to the hard one that is spent: a plan can turn up at any point,
+   * and the last attempt goes on for a while at 1.
    */
   stage() {
     this.rd.x.rd_baseline_stage(this.ptr);

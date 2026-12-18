@@ -305,7 +305,8 @@ function start() {
     shown: -1,
     drawn: null,
     phase: "baseline",
-    warmup: { stage: "measuring", fraction: 0 }, // how far the baseline has got
+    warmup: { stage: "building", fraction: 0 }, // how far the baseline has got
+    clock: 0, // keeps the seconds moving while a slow step reports nothing
     began: performance.now(),
     took: 0,
   };
@@ -326,6 +327,9 @@ function start() {
   map.setPlan(null);
   $("stop").disabled = false;
   $("progress").hidden = false;
+  mine.clock = setInterval(() => {
+    if (mine === run && mine.phase === "baseline") refresh();
+  }, 500);
   render(mine);
 }
 
@@ -353,6 +357,7 @@ function onWorker(mine, i, m) {
 function finish(mine, phase) {
   for (const w of mine.workers) w.terminate();
   mine.workers = [];
+  clearInterval(mine.clock);
   mine.phase = phase;
   mine.took = (performance.now() - mine.began) / 1000;
   $("stop").disabled = true;
@@ -477,14 +482,14 @@ function render(mine) {
   if (mine.phase === "baseline") {
     // The bar fills once for the baseline and again for the search. Where a
     // starting plan is hard to build, it first shows the effort spent on
-    // that, which can end early: a plan may turn up at any point.
+    // that, which can end early: a plan may turn up at any point. Nothing
+    // is known of how long the quick builder will take, or the last attempt.
     const { stage, fraction } = mine.warmup;
     $("progress").firstElementChild.style.width = percent(fraction, 1);
-    setStatus(
-      stage === "building"
-        ? `Building a starting plan… ${percent(fraction, 0)} of the effort allowed, after ${seconds} s`
-        : `Measuring what typical plans look like… ${percent(fraction, 0)} after ${seconds} s`,
-    );
+    if (stage === "measuring") setStatus(`Measuring what typical plans look like… ${percent(fraction, 0)} after ${seconds} s`);
+    else if (fraction <= 0) setStatus(`Building a starting plan… ${seconds} s`);
+    else if (fraction < 1) setStatus(`Building a starting plan… ${percent(fraction, 0)} of the effort allowed, after ${seconds} s`);
+    else setStatus(`Building a starting plan… last attempts, after ${seconds} s`);
     return;
   }
   const fraction = mine.chains.reduce((s, c) => s + (c.status ? c.status.step / c.status.total : 0), 0) / total;

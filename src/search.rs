@@ -211,8 +211,10 @@ pub fn baseline(
 /// How far a `BaselineRun` has got.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BaselineStage {
-    /// Building the hard starting plan: the share of the work allowed that
-    /// is spent. A plan can turn up at any point before it runs out.
+    /// Building a starting plan. Nothing at first, while the quick builder
+    /// has its try; then, for the hard builder, the share of the work
+    /// allowed that is spent. A plan can turn up at any point before it
+    /// runs out, and the last attempt goes on a while after it has.
     Building(f64),
     /// Walking: the share of the steps taken.
     Measuring(f64),
@@ -251,6 +253,8 @@ pub struct BaselineRun<'a> {
     /// The walk waiting on the shared plan: its tools, after its own try.
     waiting: Option<(Rng, Mover)>,
     samples: Vec<MetricVec>,
+    /// Whom to tell from inside the hard builder, and how often, in tree work.
+    tell: Option<(u64, fn(BaselineStage))>,
 }
 
 impl<'a> BaselineRun<'a> {
@@ -269,12 +273,24 @@ impl<'a> BaselineRun<'a> {
             building: None,
             waiting: None,
             samples: Vec::new(),
+            tell: None,
         }
+    }
+
+    /// Report the stage from inside `advance` too, where one call is slow:
+    /// a round of the hard builder takes seconds. `every` is how much tree
+    /// work goes by between reports; a few million units is a fraction of
+    /// a second.
+    pub fn watch(&mut self, every: u64, tell: fn(BaselineStage)) {
+        self.tell = Some((every, tell));
     }
 
     pub fn stage(&self) -> BaselineStage {
         if let Some(b) = &self.building {
             return BaselineStage::Building(b.job.spent(&b.mover));
+        }
+        if self.walks == 0 && self.walk.is_none() {
+            return BaselineStage::Building(0.0);
         }
         let each = self.burn + self.per;
         let done = self.walks * each + self.walk.as_ref().map_or(0, |w| w.step);
@@ -316,8 +332,14 @@ impl<'a> BaselineRun<'a> {
                         leave(g, &self.cfg, 0.0, &mut mover, &mut rng, plan.clone()?)
                     }
                     (None, None) => {
-                        let (hard_mover, hard_rng) = hard_start_tools(g, &self.cfg);
+                        let (mut hard_mover, hard_rng) = hard_start_tools(g, &self.cfg);
                         let job = HardSeed::new(g, self.cfg.k, self.cfg.tol, 0.0, &hard_mover)?;
+                        if let Some((every, tell)) = self.tell {
+                            let began = hard_mover.work();
+                            hard_mover.watch(every, move |work| {
+                                tell(BaselineStage::Building(HardSeed::share(work - began)))
+                            });
+                        }
                         self.building = Some(Building {
                             job,
                             mover: hard_mover,

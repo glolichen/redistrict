@@ -57,6 +57,12 @@ impl Mover {
         self.tree.work
     }
 
+    /// Call `tell` with the work count each time it has grown by `every`,
+    /// in the middle of whatever this mover is doing.
+    pub fn watch(&mut self, every: u64, tell: impl FnMut(u64) + Send + 'static) {
+        self.tree.watch(every, tell);
+    }
+
     /// A random edge whose ends lie in different districts, as (u, v).
     fn random_cut_edge(g: &Graph, plan: &Plan, rng: &mut Rng) -> Option<(u32, u32)> {
         if plan.k < 2 {
@@ -1149,7 +1155,12 @@ impl HardSeed {
     /// The share of the work allowed that is spent. A plan can turn up at
     /// any point before it runs out.
     pub fn spent(&self, mover: &Mover) -> f64 {
-        ((mover.tree.work - self.began) as f64 / SEED_WORK as f64).min(1.0)
+        Self::share(mover.tree.work - self.began)
+    }
+
+    /// `spent`, for a job that has done this much work.
+    pub fn share(work: u64) -> f64 {
+        (work as f64 / SEED_WORK as f64).min(1.0)
     }
 
     fn widest(&self, plan: &Plan) -> f64 {

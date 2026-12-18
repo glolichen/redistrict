@@ -9,7 +9,7 @@
 use crate::api::{self, Settings};
 use crate::graph::Graph;
 use crate::score::Objective;
-use crate::search::{BaselineRun, ChainRun};
+use crate::search::{BaselineRun, BaselineStage, ChainRun};
 use std::sync::Mutex;
 
 static RESULT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
@@ -155,6 +155,25 @@ pub unsafe extern "C" fn rd_graph_tally(
     )
 }
 
+#[link(wasm_import_module = "env")]
+unsafe extern "C" {
+    /// The page's side of `BaselineRun::watch`: called from inside
+    /// `rd_baseline_advance` while a hard starting plan is being built.
+    fn rd_stage(building: u32, fraction: f64);
+}
+
+/// Tree work between reports from inside the hard builder: a fraction of
+/// a second.
+const TELL_EVERY: u64 = 4_000_000;
+
+fn tell_stage(stage: BaselineStage) {
+    let (building, fraction) = match stage {
+        BaselineStage::Building(f) => (1, f),
+        BaselineStage::Measuring(f) => (0, f),
+    };
+    unsafe { rd_stage(building, fraction) };
+}
+
 pub struct BaselineBox {
     /// Gone once the baseline is measured and its text handed over.
     run: Option<BaselineRun<'static>>,
@@ -175,7 +194,8 @@ pub unsafe extern "C" fn rd_baseline_new(
         .and_then(Settings::from_json)
         .and_then(|s| {
             let cfg = s.search_config(g)?;
-            let run = BaselineRun::new(g, &cfg, s.baseline_steps);
+            let mut run = BaselineRun::new(g, &cfg, s.baseline_steps);
+            run.watch(TELL_EVERY, tell_stage);
             Ok(Box::into_raw(Box::new(BaselineBox { run: Some(run) })))
         });
     or_fail(made, std::ptr::null_mut())

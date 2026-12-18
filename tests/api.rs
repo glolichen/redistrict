@@ -5,6 +5,7 @@ use redistrict::api::{self, Settings};
 use redistrict::graph::Graph;
 use redistrict::score::{COUNTY_SPLITS, CUT_EDGES, NM, POLSBY_POPPER, SEAT_MISS};
 use redistrict::search::{self, BaselineRun, BaselineStage, ChainRun, SharedStart, Strategy};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn settings(json: &str) -> Settings {
     Settings::from_json(json).unwrap()
@@ -243,6 +244,27 @@ fn a_baseline_taken_in_pieces_is_the_same_baseline() {
             assert_eq!(api::measured_text(baseline, shared).unwrap(), whole);
         }
     }
+    // A watched run reports from inside its slow calls, and is not changed
+    // by being watched.
+    static TOLD: AtomicUsize = AtomicUsize::new(0);
+    fn tell(stage: BaselineStage) {
+        assert!(matches!(stage, BaselineStage::Building(f) if (0.0..=1.0).contains(&f)));
+        TOLD.fetch_add(1, Ordering::Relaxed);
+    }
+    let g = Graph::grid(60, 40, 5, 3);
+    let s = settings(r#"{"districts": 60, "tol": 0.002, "seed": 4, "baseline_steps": 80}"#);
+    let cfg = s.search_config(&g).unwrap();
+    let mut watched = BaselineRun::new(&g, &cfg, s.baseline_steps);
+    watched.watch(10_000, tell);
+    assert_eq!(watched.stage(), BaselineStage::Building(0.0));
+    while !watched.advance(20).unwrap() {}
+    assert!(TOLD.load(Ordering::Relaxed) > 0, "nothing was reported");
+    let (baseline, shared) = watched.finish();
+    assert_eq!(
+        api::measured_text(baseline, shared).unwrap(),
+        api::measure(&g, &cfg, s.baseline_steps).unwrap()
+    );
+
     // A request that cannot be met fails with the same message either way.
     let tiny = Graph::grid(6, 6, 2, 1);
     let s = settings(r#"{"districts": 12, "tol": 0.0001, "baseline_steps": 80}"#);

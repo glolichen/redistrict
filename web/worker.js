@@ -19,14 +19,17 @@ async function handle(m) {
     chainIndex = m.chain;
     postMessage({ type: "ready" });
   } else if (m.type === "baseline") {
-    const run = graph.baselineRun(settings);
+    // Most calls return at once; one that builds a hard starting plan takes
+    // seconds, and reports from inside through `tell`.
+    const tell = (stage) => postMessage({ type: "measuring", ...stage });
+    const run = graph.baselineRun(settings, tell);
     let done = false;
     while (!done) {
       const start = performance.now();
       do {
         done = run.advance(STEPS_PER_CALL);
       } while (!done && performance.now() - start < POST_EVERY_MS);
-      if (!done) postMessage({ type: "measuring", ...run.stage() });
+      if (!done) tell(run.stage());
     }
     postMessage({ type: "baseline", baseline: run.result });
     run.free();

@@ -5,6 +5,14 @@ use crate::rng::Rng;
 
 const NONE: u32 = u32::MAX;
 
+/// Someone to tell as work is done, so that a long call can show that it
+/// is getting somewhere.
+struct Watch {
+    every: u64,
+    next: u64,
+    tell: Box<dyn FnMut(u64) + Send>,
+}
+
 /// Reusable buffers for `split`. One per thread.
 pub struct TreeWork {
     local: Vec<u32>,
@@ -23,6 +31,7 @@ pub struct TreeWork {
     /// Units put into spanning trees so far: a measure of work done that
     /// does not depend on the machine, for callers that ration their effort.
     pub work: u64,
+    watch: Option<Watch>,
     cuts: Vec<(u32, bool)>,
     in_sub: Vec<bool>,
 }
@@ -52,9 +61,19 @@ impl TreeWork {
             subpop: Vec::new(),
             subhome: Vec::new(),
             work: 0,
+            watch: None,
             cuts: Vec::new(),
             in_sub: Vec::new(),
         }
+    }
+
+    /// Call `tell` with the work count each time it has grown by `every`.
+    pub fn watch(&mut self, every: u64, tell: impl FnMut(u64) + Send + 'static) {
+        self.watch = Some(Watch {
+            every,
+            next: self.work + every,
+            tell: Box::new(tell),
+        });
     }
 
     /// Split the connected set `nodes` into two connected parts whose
@@ -113,6 +132,12 @@ impl TreeWork {
         let within = |r: (u64, u64), x: u64| r.0 <= x && x <= r.1;
         for _ in 0..max_tries {
             self.work += n as u64;
+            if let Some(w) = &mut self.watch
+                && self.work >= w.next
+            {
+                w.next = self.work + w.every;
+                (w.tell)(self.work);
+            }
             if !self.random_tree(n, county_bias, rng) {
                 return None; // region is not connected
             }
