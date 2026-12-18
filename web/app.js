@@ -486,7 +486,7 @@ function render(mine) {
     // is known of how long the quick builder will take, or the last attempt.
     const { stage, fraction } = mine.warmup;
     $("progress").firstElementChild.style.width = percent(fraction, 1);
-    if (stage === "measuring") setStatus(`Measuring what typical plans look like… ${percent(fraction, 0)} after ${seconds} s`);
+    if (stage === "measuring") setStatus(`Measuring typical plans… ${percent(fraction, 0)} after ${seconds} s`);
     else if (fraction <= 0) setStatus(`Building a starting plan… ${seconds} s`);
     else if (fraction < 1) setStatus(`Building a starting plan… ${percent(fraction, 0)} of the effort allowed, after ${seconds} s`);
     else setStatus(`Building a starting plan… last attempts, after ${seconds} s`);
@@ -534,7 +534,7 @@ function render(mine) {
     if (i < 0) {
       const top = mine.chains[best].status;
       const worth = top.feasible ? top.reward.toFixed(2) : "not met";
-      button.textContent = `Best (chain ${best + 1}: ${worth})`;
+      button.textContent = `Best (#${best + 1}: ${worth})`;
       button.title = top.feasible
         ? `Follows whichever chain has the highest reward, now chain ${best + 1} at ${top.reward.toFixed(3)}.`
         : "Follows whichever chain is closest to the seat requirement. None meets it yet.";
