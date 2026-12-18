@@ -78,13 +78,13 @@
           <input id="chains" type="number" min="1" max="32" step="1" required></label>
         <label title="The same seed and settings always give the same plans.">Seed
           <input id="seed" type="number" min="0" max="4294967295" step="1" value="1" required></label>
+        <label title="Annealing accepts some worse plans early on and grows stricter as it goes. Short bursts take a few unscored steps at a time and restart from the best plan seen. Each has its settings under Advanced.">Method
+          <select id="strategy">
+            <option value="anneal">Annealing</option>
+            <option value="bursts">Short bursts</option>
+          </select></label>
         <details>
           <summary>Advanced</summary>
-          <label>Method
-            <select id="strategy">
-              <option value="anneal">Annealing</option>
-              <option value="bursts">Short bursts</option>
-            </select></label>
           <label title="Annealing: how strict the search is about accepting worse plans, at the start. Lower explores more.">Strictness at start
             <input id="beta0" type="number" min="0" step="0.1" value="0.5" required></label>
           <label title="Annealing: strictness by the end of the run.">Strictness at end
