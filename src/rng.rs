@@ -16,6 +16,8 @@ pub mod stream {
     pub const BASELINE: u64 = 1 << 32;
     pub const SEARCH: u64 = 2 << 32;
     pub const GRID: u64 = 3 << 32;
+    /// The starting plan that chains share when one is hard to build.
+    pub const START: u64 = 4 << 32;
 }
 
 impl Rng {

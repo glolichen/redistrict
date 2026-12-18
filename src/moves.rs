@@ -198,8 +198,8 @@ impl Mover {
         false
     }
 
-    /// A random legal plan by recursive bisection: split the state into
-    /// regions sized for ⌊k/2⌋ and ⌈k/2⌉ districts, then recurse.
+    /// A random legal starting plan: `seed_plain`, and where that fails
+    /// `seed_hard`, both drawing on `rng`.
     pub fn seed(
         &mut self,
         g: &Graph,
@@ -208,9 +208,25 @@ impl Mover {
         county_bias: f64,
         rng: &mut Rng,
     ) -> Result<Plan, String> {
-        if k == 0 || k > u16::MAX as usize || k > g.n() {
-            return Err(format!("cannot draw {k} districts from {} units", g.n()));
+        check_count(g, k)?;
+        match self.seed_plain(g, k, tol, county_bias, rng) {
+            Some(plan) => Ok(plan),
+            None => self.seed_hard(g, k, tol, county_bias, rng),
         }
+    }
+
+    /// A random legal plan by recursive bisection: split the state into
+    /// regions sized for ⌊k/2⌋ and ⌈k/2⌉ districts, then recurse. Quick, and
+    /// enough for a handful of districts of many units each. `None` if 50
+    /// tries all met a region they could not split.
+    pub fn seed_plain(
+        &mut self,
+        g: &Graph,
+        k: usize,
+        tol: f64,
+        county_bias: f64,
+        rng: &mut Rng,
+    ) -> Option<Plan> {
         let ideal = g.total_pop as f64 / k as f64;
         // A region holding j districts is held to half the tolerance, which
         // leaves room for the splits below it.
@@ -250,15 +266,27 @@ impl Mover {
                 stack.push((x, j1, label));
                 stack.push((y, j - j1, label + j1));
             }
-            return Ok(Plan::from_assignment(g, k, assign, &mut self.stat));
+            return Some(Plan::from_assignment(g, k, assign, &mut self.stat));
         }
-        // That method leaves a cut little room when the one above it landed
-        // near the edge of its range. Two sturdier ones share the work,
-        // because each succeeds where the other cannot: careful halving
-        // when districts hold few units, and a looser plan tightened
-        // afterwards when the map has necks that halving cannot cut at the
-        // right place. Halving is much the quicker, so it goes every round
-        // and tightening every other.
+        None
+    }
+
+    /// A starting plan where `seed_plain` fails. That method leaves a cut
+    /// little room when the one above it landed near the edge of its range.
+    /// Two sturdier ones share the work here, because each succeeds where
+    /// the other cannot: careful halving when districts hold few units, and
+    /// a looser plan tightened afterwards when the map has necks that
+    /// halving cannot cut at the right place. Halving is much the quicker,
+    /// so it goes every round and tightening every other.
+    pub fn seed_hard(
+        &mut self,
+        g: &Graph,
+        k: usize,
+        tol: f64,
+        county_bias: f64,
+        rng: &mut Rng,
+    ) -> Result<Plan, String> {
+        check_count(g, k)?;
         let mut loose = tol * 2.0;
         for round in 0..SEED_ROUNDS {
             if let Some(plan) = self.seed_sturdy(g, k, tol, county_bias, rng) {
@@ -288,6 +316,7 @@ impl Mover {
             "could not build a starting plan with {k} districts within ±{percent}% of equal population. The units may be too large to balance that finely: allow a wider population range, or ask for fewer districts"
         ))
     }
+
     /// A starting plan by the same halving as `seed`, built to succeed at
     /// tight tolerances:
     /// - each cut takes the edge that leaves both halves closest to their
@@ -418,7 +447,9 @@ impl Mover {
             if left == 0 {
                 return;
             }
-            if left < least {
+            // Progress is a fall of one part in a hundred, or of anyone at
+            // all once few are left.
+            if left * 100 <= least.saturating_mul(99) || (left < least && left < 100) {
                 (least, stale) = (left, 0);
             } else {
                 stale += 1;
@@ -446,7 +477,11 @@ impl Mover {
                 if touched[a] || touched[b] {
                     continue;
                 }
-                let both = plan.stats[a].pop + plan.stats[b].pop;
+                let (pa, pb) = (plan.stats[a].pop, plan.stats[b].pop);
+                let both = pa + pb;
+                // The fine tool is for the districts still out of range. Between
+                // two in range it would grind out endless tiny gains.
+                let fine = outside(pa, range) + outside(pb, range) > 0;
                 // Populations that leave the two closer together than now.
                 let mut window = ((both - gap + 1).div_ceil(2), (both + gap - 1) / 2);
                 if 2 * lo <= both && both <= 2 * hi {
@@ -461,6 +496,7 @@ impl Mover {
                     window,
                     both / 2,
                     EVEN_TREES,
+                    fine,
                     county_bias,
                     rng,
                 ) {
@@ -566,6 +602,7 @@ impl Mover {
                         range,
                         both / 2,
                         SWEEP_TREES,
+                        true,
                         county_bias,
                         rng,
                     )
@@ -592,6 +629,7 @@ impl Mover {
                     rest,
                     aim,
                     SWEEP_TREES,
+                    true,
                     county_bias,
                     rng,
                 ) {
@@ -694,6 +732,7 @@ impl Mover {
                 window_b,
                 aim,
                 SWEEP_TREES,
+                true,
                 county_bias,
                 rng,
             ) {
@@ -705,9 +744,9 @@ impl Mover {
 
     /// Redraw districts `a` and `b` so that their populations fall in
     /// `window_a` and `window_b`, with `a` as close to `aim` as a tree
-    /// allows. A tree moves whole blocks of units; when none fits, moving
-    /// or swapping single units across the border is finer. False, with the
-    /// plan untouched, if neither works.
+    /// allows. A tree moves whole blocks of units; when none fits and `fine`
+    /// is set, small pieces are exchanged across the border instead. False,
+    /// with the plan untouched, if neither works.
     #[allow(clippy::too_many_arguments)]
     fn redraw(
         &mut self,
@@ -719,6 +758,7 @@ impl Mover {
         window_b: (u64, u64),
         aim: u64,
         trees: usize,
+        fine: bool,
         county_bias: f64,
         rng: &mut Rng,
     ) -> bool {
@@ -739,7 +779,13 @@ impl Mover {
             plan.members[a].len(),
             rng,
         );
-        let Some((x, y)) = cut.or_else(|| self.nudge(g, plan, a, b, window_a, window_b)) else {
+        let Some((x, y)) = cut.or_else(|| {
+            if fine {
+                self.nudge(g, plan, a, b, window_a, window_b, aim)
+            } else {
+                None
+            }
+        }) else {
             return false;
         };
         let stats_a = self.stat.compute(g, &x);
@@ -755,11 +801,16 @@ impl Mover {
         true
     }
 
-    /// New members for districts `a` and `b` after moving one unit across
-    /// their border, or swapping one unit each way, so that each population
-    /// falls in its window and both districts stay connected. Of the changes
-    /// that fit, the one leaving the two closest in population is tried
-    /// first. `None` if none of the first `NUDGE_TRIES` keeps them connected.
+    /// New members for districts `a` and `b` after handing a small piece of
+    /// each to the other across their border, so that each population falls
+    /// in its window and both districts stay connected. A piece is up to
+    /// `PIECE_UNITS` connected units touching the border, or nothing. Of the
+    /// exchanges that fit, those leaving `a` closest to `aim` are tried
+    /// first. `None` if none of the first `NUDGE_TRIES` keeps both whole.
+    ///
+    /// This is the fine tool: the difference between two small pieces can be
+    /// a few dozen people where a single unit is thousands.
+    #[allow(clippy::too_many_arguments)]
     fn nudge(
         &mut self,
         g: &Graph,
@@ -768,66 +819,68 @@ impl Mover {
         b: usize,
         window_a: (u64, u64),
         window_b: (u64, u64),
+        aim: u64,
     ) -> Option<(Vec<u32>, Vec<u32>)> {
         let (pa, pb) = (plan.stats[a].pop, plan.stats[b].pop);
-        let border = |from: usize, to: usize| -> Vec<u32> {
-            let mut units: Vec<u32> = plan.members[from]
-                .iter()
-                .copied()
-                .filter(|&u| {
-                    g.neighbors(u)
-                        .iter()
-                        .any(|&n| plan.assign[n as usize] as usize == to)
-                })
-                .collect();
-            units.sort_unstable();
-            units
-        };
-        let (from_a, from_b) = (border(a, b), border(b, a));
-        // (gap afterwards, unit leaving a, unit leaving b); NONE for no unit.
-        const NONE: u32 = u32::MAX;
+        let from_a = pieces(g, plan, a, b);
+        let from_b = pieces(g, plan, b, a);
+        // (distance of a from its aim, piece leaving a, piece leaving b)
         let mut options: Vec<(u64, u32, u32)> = Vec::new();
-        let weigh = |u: u32| if u == NONE { 0 } else { g.pop[u as usize] };
-        for &u in from_a.iter().chain([NONE].iter()) {
-            for &v in from_b.iter().chain([NONE].iter()) {
-                let (out, back) = (weigh(u), weigh(v));
-                if (u == NONE && v == NONE) || out == back || pa + back < out || pb + out < back {
-                    continue;
+        'all: for (i, &(out, _)) in from_a.iter().enumerate() {
+            if out >= pa {
+                continue;
+            }
+            // What must come back for both windows to hold. `from_b` is in
+            // order of population, so the pieces that fit are one stretch.
+            let least = (window_a.0 + out)
+                .saturating_sub(pa)
+                .max((pb + out).saturating_sub(window_b.1));
+            let most = (window_a.1 + out)
+                .checked_sub(pa)
+                .map(|m| m.min((pb + out).saturating_sub(window_b.0)));
+            let Some(most) = most else { continue };
+            if (pb + out) < window_b.0 {
+                continue;
+            }
+            let first = from_b.partition_point(|&(back, _)| back < least);
+            for (j, &(back, _)) in from_b.iter().enumerate().skip(first) {
+                if back > most {
+                    break;
                 }
-                let (na, nb) = (pa + back - out, pb + out - back);
-                let fits = |w: (u64, u64), x: u64| w.0 <= x && x <= w.1;
-                if fits(window_a, na) && fits(window_b, nb) {
-                    options.push((na.abs_diff(nb), u, v));
+                if back == out || back >= pb + out {
+                    continue; // nothing changes, or b would be emptied
+                }
+                options.push(((pa + back - out).abs_diff(aim), i as u32, j as u32));
+                if options.len() == NUDGE_OPTIONS {
+                    break 'all;
                 }
             }
         }
         options.sort_unstable();
-        for &(_, u, v) in options.iter().take(NUDGE_TRIES) {
-            let moved = |keep: &[u32], gone: u32, come: u32| -> Vec<u32> {
-                let mut m: Vec<u32> = keep.iter().copied().filter(|&x| x != gone).collect();
-                if come != NONE {
-                    m.push(come);
-                }
+        for &(_, i, j) in options.iter().take(NUDGE_TRIES) {
+            let (gone, come) = (from_a[i as usize].1, from_b[j as usize].1);
+            let has = |piece: &[u32; PIECE_UNITS], x: u32| piece.contains(&x);
+            let moved = |keep: &[u32], gone: &[u32; PIECE_UNITS], come: &[u32; PIECE_UNITS]| {
+                let mut m: Vec<u32> = keep.iter().copied().filter(|&x| !has(gone, x)).collect();
+                m.extend(come.iter().copied().filter(|&x| x != NO_UNIT));
                 m
             };
-            let (x, y) = (moved(&plan.members[a], u, v), moved(&plan.members[b], v, u));
+            let x = moved(&plan.members[a], &gone, &come);
+            let y = moved(&plan.members[b], &come, &gone);
             if x.is_empty() || y.is_empty() {
                 continue;
             }
             // Try it on the plan itself, and put it back if a district breaks.
-            if u != NONE {
-                plan.assign[u as usize] = b as u16;
-            }
-            if v != NONE {
-                plan.assign[v as usize] = a as u16;
-            }
+            let put = |plan: &mut Plan, piece: &[u32; PIECE_UNITS], d: usize| {
+                for &u in piece.iter().filter(|&&u| u != NO_UNIT) {
+                    plan.assign[u as usize] = d as u16;
+                }
+            };
+            put(plan, &gone, b);
+            put(plan, &come, a);
             let whole = self.connected(g, plan, &x, a) && self.connected(g, plan, &y, b);
-            if u != NONE {
-                plan.assign[u as usize] = a as u16;
-            }
-            if v != NONE {
-                plan.assign[v as usize] = b as u16;
-            }
+            put(plan, &gone, a);
+            put(plan, &come, b);
             if whole {
                 return Some((x, y));
             }
@@ -924,7 +977,7 @@ const TIGHTEN_FAILED: usize = 3;
 /// `even_out`: spanning trees drawn for one pair.
 const EVEN_TREES: usize = 30;
 /// Passes over the pairs at most.
-const EVEN_PASSES: usize = 2000;
+const EVEN_PASSES: usize = 300;
 /// Passes in a row that may leave as many people out of range as before.
 const EVEN_STALE: usize = 4;
 /// Districts out of range that `tighten` will still try to mend one by one.
@@ -935,8 +988,16 @@ const SWEEP_TREES: usize = 60;
 const SWEEP_WAYS: usize = 4;
 /// `shift`: borders out of the group tried.
 const SHIFT_WAYS: usize = 6;
-/// Single-unit changes checked for one pair, closest to equal first.
-const NUDGE_TRIES: usize = 60;
+/// `nudge`: units in a piece handed across a border, at most.
+const PIECE_UNITS: usize = 3;
+/// Pieces listed for one side of a border, at most.
+const PIECES_MOST: usize = 1500;
+/// Exchanges that fit, listed for one pair at most.
+const NUDGE_OPTIONS: usize = 20_000;
+/// Of those, how many are checked for leaving both districts whole.
+const NUDGE_TRIES: usize = 80;
+/// A gap in a piece of fewer than `PIECE_UNITS` units.
+const NO_UNIT: u32 = u32::MAX;
 /// Spanning trees drawn for one cut.
 const STURDY_TREES: usize = 400;
 /// Times a region is cut again after one of its halves could not be finished.
@@ -993,4 +1054,76 @@ fn borders(g: &Graph, plan: &Plan) -> Vec<Vec<usize>> {
         }
     }
     next_to
+}
+
+/// The small pieces of district `from` that could be handed to `to`: every
+/// connected set of up to `PIECE_UNITS` units with one touching `to`, and
+/// the empty piece. Each comes with its population, smallest first.
+fn pieces(g: &Graph, plan: &Plan, from: usize, to: usize) -> Vec<(u64, [u32; PIECE_UNITS])> {
+    let inside = |u: u32| plan.assign[u as usize] as usize == from;
+    let mut sets: Vec<[u32; PIECE_UNITS]> = vec![[NO_UNIT; PIECE_UNITS]];
+    let mut edge: Vec<u32> = plan.members[from]
+        .iter()
+        .copied()
+        .filter(|&u| {
+            g.neighbors(u)
+                .iter()
+                .any(|&n| plan.assign[n as usize] as usize == to)
+        })
+        .collect();
+    edge.sort_unstable();
+    // Grow each set by one neighbouring unit at a time. Sets are kept sorted,
+    // with the gaps last, so that the same set found twice is one entry.
+    let mut grown: Vec<[u32; PIECE_UNITS]> = edge
+        .iter()
+        .map(|&u| {
+            let mut set = [NO_UNIT; PIECE_UNITS];
+            set[0] = u;
+            set
+        })
+        .collect();
+    for size in 1..=PIECE_UNITS {
+        grown.sort_unstable();
+        grown.dedup();
+        sets.extend_from_slice(&grown);
+        if size == PIECE_UNITS || sets.len() >= PIECES_MOST {
+            break;
+        }
+        let mut next = Vec::new();
+        for set in &grown {
+            for &u in &set[..size] {
+                for &n in g.neighbors(u) {
+                    if inside(n) && !set.contains(&n) {
+                        let mut bigger = *set;
+                        bigger[size] = n;
+                        bigger.sort_unstable();
+                        next.push(bigger);
+                    }
+                }
+            }
+        }
+        grown = next;
+    }
+    sets.truncate(PIECES_MOST);
+    let mut out: Vec<(u64, [u32; PIECE_UNITS])> = sets
+        .into_iter()
+        .map(|set| {
+            let pop = set
+                .iter()
+                .filter(|&&u| u != NO_UNIT)
+                .map(|&u| g.pop[u as usize])
+                .sum();
+            (pop, set)
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// Can `k` districts be drawn from this graph at all?
+fn check_count(g: &Graph, k: usize) -> Result<(), String> {
+    if k == 0 || k > u16::MAX as usize || k > g.n() {
+        return Err(format!("cannot draw {k} districts from {} units", g.n()));
+    }
+    Ok(())
 }
