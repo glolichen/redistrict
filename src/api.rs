@@ -2,11 +2,12 @@
 //! the browser, plus the JSON views the browser reads.
 
 use crate::graph::Graph;
+use crate::plan::{Plan, StatScratch, pop_bounds};
 use crate::score::{
     Baseline, CUT_EDGES, Limit, METRICS, MetricVec, NM, Objective, POLSBY_POPPER, SEAT_MISS, Shape,
     metric_index,
 };
-use crate::search::{ChainRun, SearchConfig, Strategy};
+use crate::search::{self, ChainRun, SearchConfig, SharedStart, Strategy};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -219,6 +220,49 @@ impl Settings {
             baseline,
         })
     }
+}
+
+/// What the baseline hands to the chains: the scale of each metric and,
+/// where the starting plan was hard to build, that plan, so that no chain
+/// has to build it again.
+#[derive(Serialize, Deserialize)]
+struct Measured {
+    #[serde(flatten)]
+    baseline: Baseline,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    start: Option<Vec<u16>>,
+}
+
+/// Run the baseline. The text goes to `measured`, once for each chain.
+pub fn measure(g: &Graph, cfg: &SearchConfig, steps: u64) -> Result<String, String> {
+    let shared = SharedStart::new();
+    let baseline = search::baseline(g, cfg, steps, &shared)?;
+    let start = match shared.into_inner() {
+        Some(plan) => Some(plan?.assign),
+        None => None,
+    };
+    serde_json::to_string(&Measured { baseline, start }).map_err(|e| e.to_string())
+}
+
+/// Read what `measure` wrote, for the same graph and settings.
+pub fn measured(
+    g: &Graph,
+    cfg: &SearchConfig,
+    text: &str,
+) -> Result<(Baseline, SharedStart), String> {
+    let m: Measured = serde_json::from_str(text).map_err(|e| format!("bad baseline: {e}"))?;
+    let shared = SharedStart::new();
+    if let Some(assign) = m.start {
+        if assign.len() != g.n() || assign.iter().any(|&d| d as usize >= cfg.k) {
+            return Err("bad baseline: the starting plan does not fit this map".into());
+        }
+        let plan = Plan::from_assignment(g, cfg.k, assign, &mut StatScratch::new(g));
+        let (lo, hi) = pop_bounds(g, cfg.k, cfg.tol);
+        plan.check(g, lo, hi)
+            .map_err(|e| format!("bad baseline: starting plan: {e}"))?;
+        let _ = shared.set(Ok(plan));
+    }
+    Ok((m.baseline, shared))
 }
 
 /// What a page needs to know about a graph before offering settings.

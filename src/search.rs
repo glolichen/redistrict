@@ -84,8 +84,9 @@ pub fn scorer(g: &Graph, cfg: &SearchConfig) -> Scorer {
         .with_competitive(cfg.competitive_target, cfg.competitive_margin)
 }
 
-/// A starting plan that is hard to build, kept so that the chains of one
-/// run build it once between them.
+/// A starting plan that is hard to build, kept so that the baseline walks
+/// and the chains of one run build it once between them. It depends only on
+/// the graph, the district count, the tolerance and the seed.
 pub type SharedStart = OnceLock<Result<Plan, String>>;
 
 /// Steps a chain walks away from a shared starting plan before it begins.
@@ -97,8 +98,9 @@ const START_WALK: usize = 200;
 /// fail, the sturdier builder takes over, and it does not always succeed
 /// either. A run needs a plan for every chain and for every baseline walk,
 /// so the chance that all succeed separately falls fast. Instead they all
-/// build the same plan, from the run's seed alone, and succeed or fail
-/// together. Each chain then walks away from it on its own random numbers.
+/// build the same plan, from the run's seed alone and with no county bias,
+/// and succeed or fail together. Each chain then walks away from it on its
+/// own random numbers and with its own bias.
 fn start_plan(
     g: &Graph,
     cfg: &SearchConfig,
@@ -116,7 +118,7 @@ fn start_plan(
     let mut plan = shared
         .get_or_init(|| {
             let mut common = Rng::new(cfg.seed, stream::START);
-            Mover::new(g).seed_hard(g, cfg.k, cfg.tol, county_bias, &mut common)
+            Mover::new(g).seed_hard(g, cfg.k, cfg.tol, 0.0, &mut common)
         })
         .clone()?;
     let params = MoveParams::new(g, cfg.k, cfg.tol, county_bias);
@@ -157,16 +159,21 @@ pub fn baseline_chain(
 }
 
 /// Run the unscored walk and measure how each metric is distributed.
-pub fn baseline(g: &Graph, cfg: &SearchConfig, steps: u64) -> Result<Baseline, String> {
-    let shared = SharedStart::new();
+/// Hand the same `shared` to the chains that follow.
+pub fn baseline(
+    g: &Graph,
+    cfg: &SearchConfig,
+    steps: u64,
+    shared: &SharedStart,
+) -> Result<Baseline, String> {
     #[cfg(feature = "native")]
     let runs: Result<Vec<_>, String> = (0..BASELINE_CHAINS)
         .into_par_iter()
-        .map(|c| baseline_chain(g, cfg, steps, c, &shared))
+        .map(|c| baseline_chain(g, cfg, steps, c, shared))
         .collect();
     #[cfg(not(feature = "native"))]
     let runs: Result<Vec<_>, String> = (0..BASELINE_CHAINS)
-        .map(|c| baseline_chain(g, cfg, steps, c, &shared))
+        .map(|c| baseline_chain(g, cfg, steps, c, shared))
         .collect();
     Ok(Baseline::from_samples(&runs?.concat()))
 }
@@ -250,18 +257,9 @@ pub struct ChainRun<'a> {
 }
 
 impl<'a> ChainRun<'a> {
+    /// `shared` lets the chains of a run, and the baseline before them,
+    /// build a hard starting plan once between them.
     pub fn new(
-        g: &'a Graph,
-        cfg: &SearchConfig,
-        obj: &'a Objective,
-        chain: usize,
-    ) -> Result<Self, String> {
-        Self::new_sharing(g, cfg, obj, chain, &SharedStart::new())
-    }
-
-    /// As `new`, for chains made together: `shared` lets them build a hard
-    /// starting plan once between them.
-    pub fn new_sharing(
         g: &'a Graph,
         cfg: &SearchConfig,
         obj: &'a Objective,
@@ -447,13 +445,13 @@ pub fn run(
     g: &Graph,
     cfg: &SearchConfig,
     obj: &Objective,
+    shared: &SharedStart,
     on_done: impl Fn(&ChainResult) + Sync,
 ) -> Result<Vec<ChainResult>, String> {
-    let shared = SharedStart::new();
     (0..cfg.chains)
         .into_par_iter()
         .map(|chain| {
-            let mut run = ChainRun::new_sharing(g, cfg, obj, chain, &shared)?;
+            let mut run = ChainRun::new(g, cfg, obj, chain, shared)?;
             run.advance(u64::MAX);
             let r = run.finish();
             on_done(&r);

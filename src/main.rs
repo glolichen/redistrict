@@ -5,8 +5,8 @@ use redistrict::archive::Archive;
 use redistrict::graph::Graph;
 use redistrict::io::{self, ArchiveFile, Columns};
 use redistrict::plan::pop_bounds;
-use redistrict::score::{Baseline, Limit, METRICS, MetricVec, NM, Objective, parse_weights};
-use redistrict::search::{self, ChainRun};
+use redistrict::score::{Limit, METRICS, MetricVec, NM, Objective, parse_weights};
+use redistrict::search::{self, ChainRun, SharedStart};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -386,15 +386,13 @@ fn api_run(a: ApiRunArgs) -> Result<(), String> {
     let s = Settings::from_json(&text)?;
     let (g, _) = load(&a.graph, s.seed)?;
     let cfg = s.search_config(&g)?;
-    let baseline_json = serde_json::to_string(&search::baseline(&g, &cfg, s.baseline_steps)?)
-        .map_err(|e| e.to_string())?;
+    let baseline_json = api::measure(&g, &cfg, s.baseline_steps)?;
     let chains = (0..cfg.chains)
         .into_par_iter()
         .map(|chain| {
-            let baseline: Baseline =
-                serde_json::from_str(&baseline_json).map_err(|e| e.to_string())?;
+            let (baseline, shared) = api::measured(&g, &cfg, &baseline_json)?;
             let obj = s.objective(&g, baseline)?;
-            let mut run = ChainRun::new(&g, &cfg, &obj, chain)?;
+            let mut run = ChainRun::new(&g, &cfg, &obj, chain, &shared)?;
             while !run.advance(a.chunk.max(1)) {}
             let status: serde_json::Value =
                 serde_json::from_str(&api::chain_status(&g, &run)).map_err(|e| e.to_string())?;
@@ -440,7 +438,8 @@ fn run(a: RunArgs) -> Result<(), String> {
     println!("{k} districts of {lo} to {hi} people");
 
     let t0 = Instant::now();
-    let baseline = search::baseline(&g, &cfg, s.baseline_steps)?;
+    let shared = SharedStart::new();
+    let baseline = search::baseline(&g, &cfg, s.baseline_steps, &shared)?;
     println!(
         "\nbaseline from {} unscored steps ({:.1}s)",
         s.baseline_steps,
@@ -459,7 +458,7 @@ fn run(a: RunArgs) -> Result<(), String> {
     }
 
     let t1 = Instant::now();
-    let mut results = search::run(&g, &cfg, &obj, |r| {
+    let mut results = search::run(&g, &cfg, &obj, &shared, |r| {
         eprintln!(
             "  chain {} done: reward {:.3}{}",
             r.chain,

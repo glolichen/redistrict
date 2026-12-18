@@ -8,8 +8,8 @@
 
 use crate::api::{self, Settings};
 use crate::graph::Graph;
-use crate::score::{Baseline, Objective};
-use crate::search::{self, ChainRun};
+use crate::score::Objective;
+use crate::search::ChainRun;
 use std::sync::Mutex;
 
 static RESULT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
@@ -166,8 +166,7 @@ pub unsafe extern "C" fn rd_baseline(g: *const Graph, ptr: *const u8, len: usize
         .and_then(Settings::from_json)
         .and_then(|s| {
             let cfg = s.search_config(g)?;
-            let b = search::baseline(g, &cfg, s.baseline_steps)?;
-            serde_json::to_string(&b).map_err(|e| e.to_string())
+            api::measure(g, &cfg, s.baseline_steps)
         });
     or_fail(
         r.map(|json| {
@@ -200,11 +199,10 @@ pub unsafe extern "C" fn rd_chain_new(
     let g: &'static Graph = unsafe { &*g };
     let made = (|| {
         let s = Settings::from_json(unsafe { text(settings, settings_len) }?)?;
-        let b: Baseline = serde_json::from_str(unsafe { text(baseline, baseline_len) }?)
-            .map_err(|e| format!("bad baseline: {e}"))?;
         let cfg = s.search_config(g)?;
+        let (b, shared) = api::measured(g, &cfg, unsafe { text(baseline, baseline_len) }?)?;
         let obj = Box::into_raw(Box::new(s.objective(g, b)?));
-        match ChainRun::new(g, &cfg, unsafe { &*obj }, chain as usize) {
+        match ChainRun::new(g, &cfg, unsafe { &*obj }, chain as usize, &shared) {
             Ok(run) => Ok(Box::into_raw(Box::new(ChainBox { run, g, obj }))),
             Err(e) => {
                 drop(unsafe { Box::from_raw(obj) });

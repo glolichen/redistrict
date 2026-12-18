@@ -7,7 +7,7 @@ use redistrict::rng::Rng;
 use redistrict::score::{
     Baseline, COUNTY_SPLITS, CUT_EDGES, Limit, NM, Objective, POLSBY_POPPER, Scorer, Shape,
 };
-use redistrict::search::{self, SearchConfig, Strategy};
+use redistrict::search::{self, SearchConfig, SharedStart, Strategy};
 
 fn config(k: usize, strategy: Strategy) -> SearchConfig {
     let mut tracked = [false; NM];
@@ -125,13 +125,24 @@ fn a_search_runs_where_only_the_sturdy_builder_can_start() {
     cfg.tol = tol;
     cfg.steps = 60;
     cfg.polish = 0;
-    let obj = objective(&g, &cfg);
+    // One plan serves the baseline walks and every chain.
+    let shared = SharedStart::new();
+    let baseline = search::baseline(&g, &cfg, 800, &shared).unwrap();
+    assert!(matches!(shared.get(), Some(Ok(_))));
+    let mut weights = [0.0; NM];
+    weights[POLSBY_POPPER] = 1.0;
+    let obj = Objective {
+        weights,
+        limits: vec![],
+        baseline,
+    };
     let (lo, hi) = pop_bounds(&g, k, tol);
-    let first = search::run(&g, &cfg, &obj, |_| {}).unwrap();
+    let first = search::run(&g, &cfg, &obj, &shared, |_| {}).unwrap();
     for r in &first {
         r.best.check(&g, lo, hi).unwrap();
     }
-    let again = search::run(&g, &cfg, &obj, |_| {}).unwrap();
+    // Building the plan again gives the same chains as handing it on.
+    let again = search::run(&g, &cfg, &obj, &SharedStart::new(), |_| {}).unwrap();
     for (a, b) in first.iter().zip(&again) {
         assert_eq!(a.best.assign, b.best.assign, "chain {} changed", a.chain);
     }
@@ -225,7 +236,7 @@ fn county_bias_reduces_county_splits() {
 }
 
 fn objective(g: &Graph, cfg: &SearchConfig) -> Objective {
-    let baseline = search::baseline(g, cfg, 800).unwrap();
+    let baseline = search::baseline(g, cfg, 800, &SharedStart::new()).unwrap();
     let mut weights = [0.0; NM];
     weights[POLSBY_POPPER] = 1.0;
     Objective {
@@ -248,7 +259,7 @@ fn both_strategies_improve_on_the_baseline_and_stay_legal() {
         let cfg = config(5, strategy);
         let obj = objective(&g, &cfg);
         let (lo, hi) = pop_bounds(&g, cfg.k, cfg.tol);
-        let results = search::run(&g, &cfg, &obj, |_| {}).unwrap();
+        let results = search::run(&g, &cfg, &obj, &SharedStart::new(), |_| {}).unwrap();
         assert_eq!(results.len(), 3);
         for r in &results {
             r.best.check(&g, lo, hi).unwrap();
@@ -273,8 +284,8 @@ fn same_seed_gives_the_same_plans_on_any_thread_count() {
             .build()
             .unwrap()
             .install(|| {
-                let b = search::baseline(&g, &cfg, 800).unwrap();
-                let mut r = search::run(&g, &cfg, &obj, |_| {}).unwrap();
+                let b = search::baseline(&g, &cfg, 800, &SharedStart::new()).unwrap();
+                let mut r = search::run(&g, &cfg, &obj, &SharedStart::new(), |_| {}).unwrap();
                 r.sort_by_key(|x| x.chain);
                 (
                     b.mean,
@@ -298,7 +309,7 @@ fn limits_are_reached_and_then_never_broken() {
         upper: true,
         value: cap,
     });
-    for r in search::run(&g, &cfg, &obj, |_| {}).unwrap() {
+    for r in search::run(&g, &cfg, &obj, &SharedStart::new(), |_| {}).unwrap() {
         assert!(
             r.fitness.feasible(),
             "chain {} ended {} over the limit",
@@ -593,7 +604,7 @@ fn a_competitive_seats_goal_pulls_plans_toward_that_many_close_seats() {
     cfg.competitive_margin = 0.04;
     cfg.tracked = [false; NM];
     cfg.tracked[COMPETITIVE_MISS] = true;
-    let baseline = search::baseline(&g, &cfg, 800).unwrap();
+    let baseline = search::baseline(&g, &cfg, 800, &SharedStart::new()).unwrap();
     assert!(
         baseline.varies(COMPETITIVE_MISS),
         "random plans should differ on this"
@@ -606,7 +617,7 @@ fn a_competitive_seats_goal_pulls_plans_toward_that_many_close_seats() {
         limits: vec![],
         baseline,
     };
-    let results = search::run(&g, &cfg, &obj, |_| {}).unwrap();
+    let results = search::run(&g, &cfg, &obj, &SharedStart::new(), |_| {}).unwrap();
     let r = results
         .iter()
         .min_by(|x, y| x.metrics[COMPETITIVE_MISS].total_cmp(&y.metrics[COMPETITIVE_MISS]))
@@ -653,7 +664,7 @@ fn seat_targets_are_reached_in_both_directions() {
                 value: 0.0,
             });
             let scorer = Scorer::new(&g, cfg.k, cfg.swing);
-            let results = search::run(&g, &cfg, &obj, |_| {}).unwrap();
+            let results = search::run(&g, &cfg, &obj, &SharedStart::new(), |_| {}).unwrap();
             let met = results.iter().filter(|r| r.fitness.feasible()).count();
             assert!(
                 met >= 2,

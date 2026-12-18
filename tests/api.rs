@@ -4,7 +4,7 @@
 use redistrict::api::{self, Settings};
 use redistrict::graph::Graph;
 use redistrict::score::{COUNTY_SPLITS, CUT_EDGES, NM, POLSBY_POPPER, SEAT_MISS};
-use redistrict::search::{self, ChainRun, Strategy};
+use redistrict::search::{self, ChainRun, SharedStart, Strategy};
 
 fn settings(json: &str) -> Settings {
     Settings::from_json(json).unwrap()
@@ -14,11 +14,14 @@ fn settings(json: &str) -> Settings {
 fn plans(g: &Graph, s: &Settings, chunk: u64) -> Vec<Vec<u16>> {
     let cfg = s.search_config(g).unwrap();
     let obj = s
-        .objective(g, search::baseline(g, &cfg, s.baseline_steps).unwrap())
+        .objective(
+            g,
+            search::baseline(g, &cfg, s.baseline_steps, &SharedStart::new()).unwrap(),
+        )
         .unwrap();
     (0..cfg.chains)
         .map(|c| {
-            let mut run = ChainRun::new(g, &cfg, &obj, c).unwrap();
+            let mut run = ChainRun::new(g, &cfg, &obj, c, &SharedStart::new()).unwrap();
             while !run.advance(chunk) {}
             assert!(run.is_done());
             assert_eq!(run.progress().0, run.progress().1);
@@ -106,7 +109,10 @@ fn settings_fill_in_defaults_and_refuse_what_they_do_not_know() {
     );
     let cfg = s.search_config(&g).unwrap();
     let obj = s
-        .objective(&g, search::baseline(&g, &cfg, 300).unwrap())
+        .objective(
+            &g,
+            search::baseline(&g, &cfg, 300, &SharedStart::new()).unwrap(),
+        )
         .unwrap();
     assert_eq!(
         obj.limits.iter().map(|l| l.metric).collect::<Vec<_>>(),
@@ -157,14 +163,63 @@ fn elections_can_be_narrowed_by_name() {
 }
 
 #[test]
+fn a_hard_starting_plan_passes_from_the_baseline_to_the_chains() {
+    let g = Graph::grid(60, 40, 5, 3);
+    let s = settings(
+        r#"{"districts": 60, "tol": 0.002, "steps": 40, "chains": 2, "seed": 4, "polish": 0, "baseline_steps": 400}"#,
+    );
+    let cfg = s.search_config(&g).unwrap();
+    let text = api::measure(&g, &cfg, s.baseline_steps).unwrap();
+    let (baseline, shared) = api::measured(&g, &cfg, &text).unwrap();
+    assert!(
+        matches!(shared.get(), Some(Ok(_))),
+        "the quick builder started a plan here, so nothing was passed on"
+    );
+    let obj = s.objective(&g, baseline).unwrap();
+    let best = |shared: &SharedStart, chain| {
+        let mut run = ChainRun::new(&g, &cfg, &obj, chain, shared).unwrap();
+        while !run.advance(10) {}
+        run.best().0.assign.clone()
+    };
+    // A chain handed the plan ends where one that builds it again does.
+    for chain in 0..2 {
+        assert_eq!(best(&shared, chain), best(&SharedStart::new(), chain));
+    }
+    assert_ne!(best(&shared, 0), best(&shared, 1));
+
+    // A plan that does not belong to this map is refused, not run.
+    let mut wrong: serde_json::Value = serde_json::from_str(&text).unwrap();
+    wrong["start"][0] = serde_json::json!(60);
+    assert!(api::measured(&g, &cfg, &wrong.to_string()).is_err());
+    wrong["start"] = serde_json::json!(vec![0; g.n()]);
+    assert!(api::measured(&g, &cfg, &wrong.to_string()).is_err());
+    // Where the quick builder works, the baseline carries no plan.
+    let easy = settings(SEARCH);
+    let small = Graph::grid(14, 12, 4, 6);
+    let cfg = easy.search_config(&small).unwrap();
+    let text = api::measure(&small, &cfg, 400).unwrap();
+    assert!(!text.contains("start"));
+    assert!(
+        api::measured(&small, &cfg, &text)
+            .unwrap()
+            .1
+            .get()
+            .is_none()
+    );
+}
+
+#[test]
 fn status_reports_the_plan_it_describes() {
     let g = Graph::grid(14, 12, 4, 6);
     let s = settings(SEARCH);
     let cfg = s.search_config(&g).unwrap();
     let obj = s
-        .objective(&g, search::baseline(&g, &cfg, 400).unwrap())
+        .objective(
+            &g,
+            search::baseline(&g, &cfg, 400, &SharedStart::new()).unwrap(),
+        )
         .unwrap();
-    let mut run = ChainRun::new(&g, &cfg, &obj, 0).unwrap();
+    let mut run = ChainRun::new(&g, &cfg, &obj, 0, &SharedStart::new()).unwrap();
     run.advance(300);
     let status: serde_json::Value = serde_json::from_str(&api::chain_status(&g, &run)).unwrap();
     assert_eq!(status["step"], 300);
