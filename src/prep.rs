@@ -187,11 +187,13 @@ const LAND_ENOUGH: f64 = 250.0;
 /// Water up to this many metres wide, shore to shore, does not separate the
 /// precincts on its two sides.
 const NARROW_WATER: f64 = 1000.0;
-/// A precinct with under this share of its area on land and under `EMPTY`
-/// people to the square kilometre is a stretch of water with a name: the
-/// little land in it is not somewhere a district can pass through.
+/// A precinct with under this share of its area on land, and either under
+/// `EMPTY` people to the square kilometre or under `FEW` people in all, is
+/// a stretch of water with a name: the little land in it is not somewhere
+/// a district can pass through.
 const WATER_SHARE: f64 = 0.2;
 const EMPTY: f64 = 0.1;
+const FEW: f64 = 10.0;
 /// A piece of a precinct with under this share of the land of the
 /// precinct's largest piece is a sliver: too little to hold a district
 /// together, and too little to require the district to reach it. Its
@@ -1130,7 +1132,7 @@ pub fn build_on(shapes: &[Shape], around: &Around) -> Built {
             let (Some(land), Some(people)) = (land, around.people) else {
                 return false;
             };
-            people[u] < EMPTY * area[u] / 1e6
+            (people[u] < EMPTY * area[u] / 1e6 || people[u] < FEW)
                 && land
                     .share(shapes[u].polys.iter().flatten())
                     .is_some_and(|s| s < WATER_SHARE)
