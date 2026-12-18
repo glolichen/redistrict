@@ -582,8 +582,12 @@ fn seat_miss_measures_distance_to_a_seat_target() {
     // Two A seats and one competitive: A's are the 60% and 48% districts,
     // so the 48% one is 2 points short of a win and 4.5 short of leaving the
     // band, and the competitive seat has to be the 30% one, 17.5 points out.
+    // A seat of A's has to be won from outside the band to count, so the
+    // seat requirement is missed by the 4.5, not the 2.
     let s = summary(Some(2), Some(1));
-    assert!((s.seat_miss - 0.02).abs() < 1e-6);
+    assert!((s.seat_miss - 0.045).abs() < 1e-12);
+    // With no number of competitive seats, winning is all that is asked.
+    assert!((summary(Some(2), None).seat_miss - 0.02).abs() < 1e-6);
     assert!((s.competitive_miss - (0.045 + 0.175)).abs() < 1e-12);
     assert!((s.margin_miss - 0.07).abs() < 1e-12);
 

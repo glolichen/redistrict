@@ -295,12 +295,25 @@ function readSettings() {
   };
 }
 
+/**
+ * The settings as the engine gets them. The page shows margins to a tenth
+ * of a point and calls a seat competitive when the margin shown is strictly
+ * inside the range. That is the range a twentieth of a point narrower at
+ * each end, which is what the engine is asked for, so that a seat it counts
+ * as a party's never shows as competitive.
+ */
+function forEngine(settings) {
+  if (!settings.competitive_range) return settings;
+  const [from, to] = settings.competitive_range;
+  return { ...settings, competitive_range: [from + 0.05, to - 0.05] };
+}
+
 function start() {
   if (!state) return;
   const settings = readSettings();
   if (!settings) return;
   stop();
-  const text = JSON.stringify(settings);
+  const text = JSON.stringify(forEngine(settings));
   const mine = {
     settings,
     election: $("election").value, // the one the search scores against
@@ -595,7 +608,7 @@ function render(mine) {
   }
   if (!status.feasible) {
     const where = borrowed ? ` in ${contest(mine.election).text}` : "";
-    headline = `Not there yet: this plan does not have the required number of Democratic and Republican seats${where}. ${headline}`;
+    headline = `Not there yet: this plan does not have the required number of Democratic and Republican seats${mine.settings.competitive_seats === null ? "" : " clear of the competitive range"}${where}. ${headline}`;
   }
   $("headline").textContent = headline;
   // Seats per shade, in the legend's own words.

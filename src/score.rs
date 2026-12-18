@@ -62,7 +62,7 @@ pub const METRICS: [MetricDef; NM] = [
     MetricDef {
         name: "seat_miss",
         higher_is_better: false,
-        about: "with --target-seats: total vote share by which districts fall short of the target seat count (0 means met)",
+        about: "with --target-seats: total vote share by which districts fall short of the target seat count, or with --competitive-seats too, short of being won from outside the competitive range (0 means met)",
     },
     MetricDef {
         name: "margin_miss",
@@ -380,7 +380,10 @@ impl Scorer {
         }
         // Three distances from the goals, each summed over districts so
         // that every district still out of place pulls on the score:
-        //   seat_miss         vote share on the wrong side of 50%
+        //   seat_miss         vote share on the wrong side of 50%; with a
+        //                     number of competitive seats too, also how
+        //                     far a party's seat is from leaving the
+        //                     competitive range by its own end
         //   margin_miss       how far inside the unsafe band, toward its
         //                     own side; competitive seats are exempt
         //   competitive_miss  how far outside the competitive range for
@@ -397,11 +400,28 @@ impl Scorer {
                 Role::B => (s - (0.5 - gap)).max(0.0),
                 _ => (gap - lead).max(0.0),
             };
-            match role {
-                Role::A if s <= 0.5 => seat_miss += 0.5 - s + 1e-9,
-                Role::B if s > 0.5 => seat_miss += s - 0.5,
-                _ => {}
-            }
+            // A party's seat has to be won, and where competitive seats
+            // are counted apart, won from outside the competitive range:
+            // otherwise one seat would fill a place in both counts.
+            seat_miss += match role {
+                Role::A => {
+                    let won = if s <= 0.5 { 0.5 - s + 1e-9 } else { 0.0 };
+                    if close.is_some() {
+                        won.max(high - s)
+                    } else {
+                        won
+                    }
+                }
+                Role::B => {
+                    let won = if s > 0.5 { s - 0.5 } else { 0.0 };
+                    if close.is_some() {
+                        won.max(s - low)
+                    } else {
+                        won
+                    }
+                }
+                _ => 0.0,
+            };
             if role == Role::Close {
                 competitive_miss += (low - s).max(s - high).max(0.0);
             } else {

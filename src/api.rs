@@ -24,7 +24,10 @@ pub struct Settings {
     pub tol: f64,
     pub county_bias: f64,
     pub swing: f64,
-    /// Districts party A should carry in every election.
+    /// Districts party A must carry in every election; the districts left
+    /// over, after any competitive ones, are the other party's to carry.
+    /// With competitive_seats as well, a party's district only counts if it
+    /// is carried from outside the competitive range.
     pub target_seats: Option<usize>,
     /// Safe-seat threshold in percentage points (10 means 55% to 45%).
     pub seat_margin: f64,

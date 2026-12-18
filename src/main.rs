@@ -110,7 +110,9 @@ struct SearchArgs {
     #[arg(long, default_value_t = 0.0)]
     county_bias: f64,
     /// Require party A (the first column of each --election) to carry exactly
-    /// this many districts, in every election given
+    /// this many districts, in every election given. With --competitive-seats
+    /// too, a party's district must be carried from outside the competitive
+    /// range to count
     #[arg(long, value_name = "N")]
     target_seats: Option<usize>,
     /// Winner-minus-loser gap, in percentage points, below which a seat counts
