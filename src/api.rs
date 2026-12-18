@@ -36,6 +36,11 @@ pub struct Settings {
     pub competitive_seats: Option<usize>,
     /// Lead, in percentage points, below which a seat is competitive.
     pub competitive_margin: f64,
+    /// Instead of competitive_margin: the two margins, in percentage points,
+    /// between which a seat is competitive. Below zero is a lead for the
+    /// first party (Democrats in the packaged data), above zero a lead for
+    /// the second: [-3, 7] is anything from D+3 to R+7.
+    pub competitive_range: Option<[f64; 2]>,
     /// Metric name to weight. Empty means compactness alone.
     pub weights: BTreeMap<String, f64>,
     /// Hard limits, such as "county_splits<=20".
@@ -67,6 +72,7 @@ impl Default for Settings {
             unsafe_shape: "linear".into(),
             competitive_seats: None,
             competitive_margin: 5.0,
+            competitive_range: None,
             weights: BTreeMap::new(),
             limits: Vec::new(),
             track: Vec::new(),
@@ -152,6 +158,15 @@ impl Settings {
         if !(0.0..100.0).contains(&self.competitive_margin) {
             return Err("the competitive margin is in percentage points, between 0 and 100".into());
         }
+        let [from, to] = self
+            .competitive_range
+            .unwrap_or([-self.competitive_margin, self.competitive_margin]);
+        if !(from > -100.0 && from <= to && to < 100.0) {
+            return Err(
+                "the competitive range is two margins in percentage points, the lower first, each between -100 and 100"
+                    .into(),
+            );
+        }
         if let Some(c) = self.competitive_seats {
             if g.elections.is_empty() {
                 return Err("a competitive seats goal needs at least one election".into());
@@ -203,7 +218,7 @@ impl Settings {
             seat_margin: self.seat_margin / 100.0,
             unsafe_shape,
             competitive_target: self.competitive_seats,
-            competitive_margin: self.competitive_margin / 100.0,
+            competitive_range: (from / 100.0, to / 100.0),
             steps: self.steps,
             chains: self.chains.max(1),
             seed: self.seed,

@@ -125,7 +125,13 @@ fn settings_fill_in_defaults_and_refuse_what_they_do_not_know() {
     );
     let cfg = s.search_config(&g).unwrap();
     assert_eq!(cfg.competitive_target, Some(2));
-    assert!((cfg.competitive_margin - 0.06).abs() < 1e-12);
+    assert!((cfg.competitive_range.0 + 0.06).abs() < 1e-12);
+    assert!((cfg.competitive_range.1 - 0.06).abs() < 1e-12);
+    // A range of its own: from a lead of 3 for the first party to 7 for the second.
+    let s = settings(r#"{"districts": 4, "competitive_seats": 1, "competitive_range": [-3, 7]}"#);
+    let cfg = s.search_config(&g).unwrap();
+    assert!((cfg.competitive_range.0 + 0.03).abs() < 1e-12);
+    assert!((cfg.competitive_range.1 - 0.07).abs() < 1e-12);
 
     for bad in [
         r#"{"districts": 4, "stepz": 10}"#,
@@ -137,6 +143,8 @@ fn settings_fill_in_defaults_and_refuse_what_they_do_not_know() {
         r#"{"districts": 4, "competitive_seats": 5}"#,
         r#"{"districts": 4, "target_seats": 3, "competitive_seats": 2}"#,
         r#"{"districts": 4, "competitive_margin": 100}"#,
+        r#"{"districts": 4, "competitive_range": [5, -5]}"#,
+        r#"{"districts": 4, "competitive_range": [-100, 5]}"#,
         r#"{"districts": 4, "tol": 0}"#,
         r#"{}"#,
     ] {

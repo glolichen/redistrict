@@ -31,9 +31,9 @@
             <button type="button" aria-label="How the seat goals fit together" aria-describedby="seats-help">?</button>
             <span id="seats-help" role="tooltip">
               <span><b>Democratic safe seats:</b> Seats Democrats must win. The unsafe seats penalty pushes each one to the safe-seat margin.</span>
-              <span><b>Competitive seats:</b> On top of those, seats to bring within “Competitive under”. Either party may win them, and they are not asked to be safe.</span>
+              <span><b>Competitive seats:</b> On top of those, seats to bring inside the competitive range. Either party may win them, and they are not asked to be safe.</span>
               <span><b>Republican safe seats:</b> The rest: districts minus the two numbers above.</span>
-              <span><b>Competitive under:</b> Only says what counts as competitive. It never changes how many safe seats are asked for.</span>
+              <span><b>Competitive range:</b> Only says what counts as competitive, as two margins: negative is a Democratic lead, positive a Republican one, so −5 to 5 is D+5 to R+5. It never changes how many safe seats are asked for.</span>
               <span>With Democratic safe seats empty, no seat is promised to either party.</span>
               <span><b>One seat far weaker than the rest?</b> The unsafe seats penalty can leave a single seat well short so that the others are safe. Set Competitive seats to 0 and the competitive miss penalty to 10: very weak seats are then charged twice. This works better than changing the penalty shape.</span>
             </span>
@@ -44,10 +44,17 @@
           <input id="target" type="number" min="0" step="1" placeholder="any"></label>
         <label title="The lead, in points, a seat needs to count as safe (10 means 55% to 45%). Seats short of it are charged by the unsafe seats penalty. The map uses its darkest shade at twice this lead, the middle shade at this lead, and the lightest below it.">Safe-seat margin, points
           <input id="margin" type="number" min="0" max="99" step="0.5" value="10" required></label>
-        <label title="Aim for this many seats won by less than the lead below, by either party. This is a goal, not a requirement: how hard the search works for it is set by the competitive miss penalty. These seats are not asked to be safe. Leave empty for no goal. Entering 0 pushes every seat out of the competitive range, which stops the search leaving one seat very weak to make the others safe.">Competitive seats
+        <label title="Aim for this many seats inside the competitive range below. This is a goal, not a requirement: how hard the search works for it is set by the competitive miss penalty. These seats are not asked to be safe. Leave empty for no goal. Entering 0 pushes every seat out of the competitive range, which stops the search leaving one seat very weak to make the others safe.">Competitive seats
           <input id="competitive-seats" type="number" min="0" step="1" placeholder="any"></label>
-        <label title="Seats won by less than this many points are competitive: grey on the map and in the counts. With a number in Competitive seats, it is also the range those seats are pulled into and all others pushed out of. It never changes how many safe seats are asked for.">Competitive under, points
-          <input id="competitive" type="number" min="0" max="99" step="0.5" value="5" placeholder="off"></label>
+        <div class="row" role="group" aria-labelledby="competitive-label" title="Seats whose margin falls between these two are competitive: grey on the map and in the counts. Margins are in points; negative is a Democratic lead and positive a Republican one, so −5 to 5 is D+5 to R+5 and −3 to 7 is D+3 to R+7. With a number in Competitive seats, it is also the range those seats are pulled into and all others pushed out of. It never changes how many safe seats are asked for. Leave both empty for no competitive shading.">
+          <span id="competitive-label">Competitive range, points</span>
+          <span class="pair">
+            <input id="competitive-from" type="number" min="-99" max="99" step="0.5" value="-5" placeholder="off" aria-label="Competitive range, from this margin (negative is a Democratic lead)">
+            <span>to</span>
+            <input id="competitive-to" type="number" min="-99" max="99" step="0.5" value="5" placeholder="off" aria-label="Competitive range, to this margin (positive is a Republican lead)">
+          </span>
+        </div>
+        <p class="hint">Negative is a Democratic lead, positive a Republican one: −5 to 5 means D+5 to R+5.</p>
         <p id="split" class="hint"></p>
       </fieldset>
 

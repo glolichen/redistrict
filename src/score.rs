@@ -72,7 +72,7 @@ pub const METRICS: [MetricDef; NM] = [
     MetricDef {
         name: "competitive_miss",
         higher_is_better: false,
-        about: "with --competitive-seats: how far the plan is from having exactly that many districts closer than --competitive-margin (0 means met)",
+        about: "with --competitive-seats: how far the plan is from having exactly that many districts inside the competitive range (0 means met)",
     },
 ];
 
@@ -200,8 +200,10 @@ pub struct Scorer {
     /// How many districts should be competitive, if a number is set. With a
     /// seat target as well, these are counted apart from both parties' seats.
     pub competitive_target: Option<usize>,
-    /// Winner-minus-loser gap below which a seat counts as competitive.
-    pub competitive_margin: f64,
+    /// The margins between which a seat counts as competitive, as fractions
+    /// of the two-party vote: below zero is a lead for A, above zero a lead
+    /// for B. `(-0.05, 0.05)` is anything closer than five points.
+    pub competitive_range: (f64, f64),
 }
 
 impl Scorer {
@@ -216,13 +218,13 @@ impl Scorer {
             seat_margin: 0.10,
             unsafe_shape: Shape::Linear,
             competitive_target: None,
-            competitive_margin: 0.05,
+            competitive_range: (-0.05, 0.05),
         }
     }
 
-    pub fn with_competitive(mut self, target: Option<usize>, margin: f64) -> Self {
+    pub fn with_competitive(mut self, target: Option<usize>, range: (f64, f64)) -> Self {
         self.competitive_target = target;
-        self.competitive_margin = margin;
+        self.competitive_range = range;
         self
     }
 
@@ -339,7 +341,16 @@ impl Scorer {
         // order, so with a target of N seats the N districts where A is
         // strongest are A's, the wanted competitive ones sit just below
         // them, and the rest are B's. Without a seat target, the wanted
-        // competitive ones are simply those nearest to even.
+        // competitive ones are simply those nearest to the middle of the
+        // competitive range.
+        //
+        // The range as shares of the vote for A: a lead of `m` for B is a
+        // share of (1 - m) / 2.
+        let (low, high) = (
+            0.5 - self.competitive_range.1 / 2.0,
+            0.5 - self.competitive_range.0 / 2.0,
+        );
+        let middle = (low + high) / 2.0;
         let n = shares.len();
         let mut roles = vec![Role::Either; n];
         let close = self.competitive_target.map(|c| c.min(n));
@@ -358,9 +369,9 @@ impl Scorer {
         } else if let Some(c) = close {
             let mut nearest: Vec<usize> = (0..n).collect();
             nearest.sort_by(|&x, &y| {
-                (shares[x] - 0.5)
+                (shares[x] - middle)
                     .abs()
-                    .total_cmp(&(shares[y] - 0.5).abs())
+                    .total_cmp(&(shares[y] - middle).abs())
                     .then(x.cmp(&y))
             });
             for &i in &nearest[..c] {
@@ -372,11 +383,11 @@ impl Scorer {
         //   seat_miss         vote share on the wrong side of 50%
         //   margin_miss       how far inside the unsafe band, toward its
         //                     own side; competitive seats are exempt
-        //   competitive_miss  how far outside the competitive band for the
-        //                     wanted competitive seats, or inside it for
-        //                     every other seat
+        //   competitive_miss  how far outside the competitive range for
+        //                     the wanted competitive seats, or inside it
+        //                     for every other seat: A's from its upper end,
+        //                     B's from its lower, the rest from the nearer
         let half = self.seat_margin / 2.0;
-        let band = self.competitive_margin / 2.0;
         let (mut seat_miss, mut margin_miss, mut competitive_miss) = (0.0, 0.0, 0.0);
         for (&s, &role) in shares.iter().zip(&roles) {
             let lead = (s - 0.5).abs();
@@ -392,11 +403,15 @@ impl Scorer {
                 _ => {}
             }
             if role == Role::Close {
-                competitive_miss += (lead - band).max(0.0);
+                competitive_miss += (low - s).max(s - high).max(0.0);
             } else {
                 margin_miss += self.unsafe_shape.cost(short_of(half), half);
                 if close.is_some() {
-                    competitive_miss += short_of(band);
+                    competitive_miss += match role {
+                        Role::A => (high - s).max(0.0),
+                        Role::B => (s - low).max(0.0),
+                        _ => (s - low).min(high - s).max(0.0),
+                    };
                 }
             }
         }

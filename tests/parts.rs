@@ -108,7 +108,7 @@ fn config(k: usize) -> SearchConfig {
         seat_target: None,
         seat_margin: 0.10,
         competitive_target: None,
-        competitive_margin: 0.05,
+        competitive_range: (-0.05, 0.05),
         unsafe_shape: Shape::Linear,
         steps: 800,
         chains: 3,

@@ -139,6 +139,18 @@ input, select {
 }
 
 input[type="number"] { text-align: right; font-variant-numeric: tabular-nums; }
+/* A field of two numbers, laid out as a label and its input are. */
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 5px 0;
+}
+.pair { display: flex; align-items: center; gap: 5px; flex: none; }
+.pair input { width: 42px; padding-left: 3px; padding-right: 3px; }
+.pair input::-webkit-inner-spin-button, .pair input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.pair input { -moz-appearance: textfield; appearance: textfield; }
 #state, #election { width: 168px; }
 #unsafe-shape { width: 136px; }
 input:invalid { border-color: #dc3c3d; }

@@ -130,6 +130,12 @@ struct SearchArgs {
     /// counts as competitive
     #[arg(long, default_value_t = 5.0, value_name = "POINTS")]
     competitive_margin: f64,
+    /// Instead of --competitive-margin: the two margins, in percentage
+    /// points, between which a seat counts as competitive. Below zero is a
+    /// lead for the first party, above zero for the second: -3,7 is
+    /// anything from D+3 to R+7
+    #[arg(long, value_name = "FROM,TO", allow_hyphen_values = true)]
+    competitive_range: Option<String>,
     /// Vote-share scale of the win-probability curve
     #[arg(long, default_value_t = 0.04)]
     swing: f64,
@@ -162,6 +168,14 @@ impl SearchArgs {
                 .ok_or_else(|| format!("--weight '{w}' should look like polsby_popper=1"))?;
             weights.insert(name.to_string(), value);
         }
+        let competitive_range = match &self.competitive_range {
+            None => None,
+            Some(r) => Some(
+                r.split_once(',')
+                    .and_then(|(x, y)| Some([x.trim().parse().ok()?, y.trim().parse().ok()?]))
+                    .ok_or_else(|| format!("--competitive-range '{r}' should look like -3,7"))?,
+            ),
+        };
         Ok(Settings {
             districts: self.districts,
             tol: self.tol,
@@ -172,6 +186,7 @@ impl SearchArgs {
             unsafe_shape: self.unsafe_shape.clone(),
             competitive_seats: self.competitive_seats,
             competitive_margin: self.competitive_margin,
+            competitive_range,
             weights,
             limits: self.limit.clone(),
             track: self.track.clone(),

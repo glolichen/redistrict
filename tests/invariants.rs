@@ -20,7 +20,7 @@ fn config(k: usize, strategy: Strategy) -> SearchConfig {
         seat_target: None,
         seat_margin: 0.10,
         competitive_target: None,
-        competitive_margin: 0.05,
+        competitive_range: (-0.05, 0.05),
         unsafe_shape: Shape::Linear,
         steps: 1500,
         chains: 3,
@@ -550,7 +550,7 @@ fn seat_miss_measures_distance_to_a_seat_target() {
     let summary = |seats: Option<usize>, close: Option<usize>| {
         Scorer::new(&g, 3, 0.04)
             .with_seat_target(seats)
-            .with_competitive(close, 0.05)
+            .with_competitive(close, (-0.05, 0.05))
             .elections(&g, &plan)
             .remove(0)
     };
@@ -586,6 +586,28 @@ fn seat_miss_measures_distance_to_a_seat_target() {
     assert!((s.seat_miss - 0.02).abs() < 1e-6);
     assert!((s.competitive_miss - (0.045 + 0.175)).abs() < 1e-12);
     assert!((s.margin_miss - 0.07).abs() < 1e-12);
+
+    // The range need not be even-handed. From a lead of 10 for A to a lead
+    // of 2 for B is a share for A between 49% and 55%.
+    let ranged = |seats: Option<usize>, close: Option<usize>, range: (f64, f64)| {
+        Scorer::new(&g, 3, 0.04)
+            .with_seat_target(seats)
+            .with_competitive(close, range)
+            .elections(&g, &plan)
+            .remove(0)
+            .competitive_miss
+    };
+    // One wanted: the nearest is the 48% district, a point below the range.
+    assert!((ranged(None, Some(1), (-0.10, 0.02)) - 0.01).abs() < 1e-12);
+    assert!((ranged(Some(1), Some(1), (-0.10, 0.02)) - 0.01).abs() < 1e-12);
+    // None wanted and two seats for A: the 48% district has to leave the
+    // range by its upper end, 7 points away, though the lower end is nearer.
+    assert!((ranged(Some(2), Some(0), (-0.10, 0.02)) - 0.07).abs() < 1e-12);
+    assert_eq!(ranged(None, Some(0), (-0.10, 0.02)), 0.0);
+    // A range wholly on B's side, leads of 2 to 10: shares from 45% to 49%.
+    // The 48% district is inside it, a point from the nearer end.
+    assert_eq!(ranged(None, Some(1), (0.02, 0.10)), 0.0);
+    assert!((ranged(None, Some(0), (0.02, 0.10)) - 0.01).abs() < 1e-12);
 }
 
 #[test]
@@ -601,7 +623,7 @@ fn a_competitive_seats_goal_pulls_plans_toward_that_many_close_seats() {
     );
     cfg.steps = 4000;
     cfg.competitive_target = Some(2);
-    cfg.competitive_margin = 0.04;
+    cfg.competitive_range = (-0.04, 0.04);
     cfg.tracked = [false; NM];
     cfg.tracked[COMPETITIVE_MISS] = true;
     let baseline = search::baseline(&g, &cfg, 800, &SharedStart::new()).unwrap();
@@ -630,7 +652,7 @@ fn a_competitive_seats_goal_pulls_plans_toward_that_many_close_seats() {
     // A miss of zero has to mean what it says: exactly two seats inside the band.
     let close = r.best.stats.iter().filter(|s| {
         let [a, b] = s.votes[0];
-        ((a - b) / (a + b)).abs() < cfg.competitive_margin
+        ((a - b) / (a + b)).abs() < cfg.competitive_range.1
     });
     println!(
         "competitive miss {miss} (typical {typical}), seats inside the band: {}",

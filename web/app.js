@@ -209,11 +209,12 @@ function drawLegend() {
     legend.append(item);
   };
   const cut = margins();
-  const ranges = bands(cut);
+  const ranges = bands(cut, "D");
   add(null, `${contest((run ? run.view : $("election").value) ?? "").text}, lead in points:`);
   ranges.forEach((r, i) => r && add(SHADES.D[i], `Dem ${r}`));
-  if (cut.competitive > 0) add(COMPETITIVE, `Competitive (under ${points(cut.competitive)})`);
-  [2, 1, 0].forEach((i) => ranges[i] && add(SHADES.R[i], `Rep ${ranges[i]}`));
+  if (cut.competitive) add(COMPETITIVE, `Competitive (${rangeText(cut.competitive)})`);
+  const right = bands(cut, "R");
+  [2, 1, 0].forEach((i) => right[i] && add(SHADES.R[i], `Rep ${right[i]}`));
   add(null, "The darkest shade starts at twice the safe-seat margin.");
 }
 
@@ -258,8 +259,14 @@ function readSettings() {
   const form = $("controls");
   // A competitive seats goal needs to know what counts as competitive.
   const close = $("competitive-seats").value.trim();
-  $("competitive").required = close !== "";
-  $("competitive").min = close !== "" ? "0.5" : "0";
+  const [from, to] = [$("competitive-from"), $("competitive-to")];
+  from.required = to.required = close !== "";
+  to.setCustomValidity("");
+  if (from.value.trim() !== "" && to.value.trim() !== "") {
+    const width = Number(to.value) - Number(from.value);
+    if (width < 0) to.setCustomValidity("The range runs from the lower margin to the higher one.");
+    else if (close !== "" && width < 1) to.setCustomValidity("With a competitive seats goal, the range must be at least a point wide.");
+  }
   for (const input of form.querySelectorAll("details :invalid")) input.closest("details").open = true;
   if (!form.reportValidity()) return null;
   const num = (id) => Number(form.querySelector(`#${id}`).value);
@@ -276,7 +283,7 @@ function readSettings() {
     seat_margin: num("margin"),
     unsafe_shape: $("unsafe-shape").value,
     competitive_seats: close === "" ? null : Number(close),
-    ...(close === "" ? {} : { competitive_margin: num("competitive") }),
+    ...(close === "" ? {} : { competitive_range: [num("competitive-from"), num("competitive-to")] }),
     weights,
     strategy: $("strategy").value,
     burst: num("burst"),
@@ -389,32 +396,55 @@ function bestChain(mine) {
   return best;
 }
 
-/** The margins, in points, that decide each seat's shade, as entered right now. */
+/**
+ * The margins, in points, that decide each seat's shade, as entered right
+ * now. The competitive range is two margins, below zero a Democratic lead
+ * and above zero a Republican one, or null when it is switched off.
+ */
 function margins() {
   const field = (id) => {
     const text = $(id).value.trim();
-    return text !== "" && Number(text) >= 0 ? Number(text) : null;
+    return text !== "" && Number.isFinite(Number(text)) ? Number(text) : null;
   };
-  return { safe: field("margin") ?? run?.settings.seat_margin ?? 10, competitive: field("competitive") ?? 0 };
+  const safe = field("margin");
+  const [from, to] = [field("competitive-from"), field("competitive-to")];
+  return {
+    safe: safe !== null && safe >= 0 ? safe : (run?.settings.seat_margin ?? 10),
+    competitive: from !== null && to !== null && from < to ? [from, to] : null,
+  };
+}
+
+/** A competitive range in words: "under 5", or "from D+3 to R+7". */
+function rangeText([from, to]) {
+  if (from === -to) return `under ${points(to)}`;
+  const lead = (m) => (m < 0 ? `D+${points(-m)}` : m > 0 ? `R+${points(m)}` : "even");
+  return `from ${lead(from)} to ${lead(to)}`;
 }
 
 /** A number of points, to at most one decimal. */
 const points = (x) => String(Math.round(x * 10) / 10);
 
 /**
- * The range of leads each shade covers, darkest first, as text such as
- * "10–20". A shade swallowed whole by the competitive band is null.
+ * The range of leads each of a party's shades covers, darkest first, as
+ * text such as "10–20". A shade swallowed whole by the competitive range is
+ * null; one the range cuts in two lists both parts.
  */
-function bands(cut) {
-  const floor = cut.competitive;
+function bands(cut, party) {
+  // The leads for this party that count as competitive: from c0 up to c1.
+  const [from, to] = cut.competitive ?? [0, 0];
+  const c0 = Math.max(0, party === "D" ? -to : from);
+  const c1 = Math.max(c0, party === "D" ? -from : to);
+  const words = (lo, hi) =>
+    hi === Infinity ? `${points(lo)}+` : lo === 0 ? `under ${points(hi)}` : `${points(lo)}–${points(hi)}`;
   return [
     [2 * cut.safe, Infinity],
     [cut.safe, 2 * cut.safe],
     [0, cut.safe],
   ].map(([lo, hi]) => {
-    if (hi <= floor) return null;
-    lo = Math.max(lo, floor);
-    return hi === Infinity ? `${points(lo)}+` : lo === 0 ? `under ${points(hi)}` : `${points(lo)}–${points(hi)}`;
+    const parts = [];
+    if (lo < Math.min(hi, c0)) parts.push(words(lo, Math.min(hi, c0)));
+    if (Math.max(lo, c1) < hi) parts.push(words(Math.max(lo, c1), hi));
+    return parts.length ? parts.join(", ") : null;
   });
 }
 
@@ -427,7 +457,10 @@ function standing(district, cut) {
   const margin = Math.round((1000 * Math.abs(a - b)) / (a + b)) / 10;
   const party = a === b ? null : a > b ? "D" : "R";
   const text = party ? `${party} +${margin.toFixed(1)}` : "Even";
-  if (margin < cut.competitive || !party) return { party, margin, shade: -1, competitive: true, color: COMPETITIVE, text };
+  // Strictly inside the range: a seat at one of its ends belongs to the shade beyond.
+  const signed = party === "D" ? -margin : margin;
+  const close = cut.competitive && signed > cut.competitive[0] && signed < cut.competitive[1];
+  if (close || !party) return { party, margin, shade: -1, competitive: true, color: COMPETITIVE, text };
   const shade = margin >= 2 * cut.safe ? 0 : margin >= cut.safe ? 1 : 2;
   return { party, margin, shade, competitive: false, color: SHADES[party][shade], text };
 }
@@ -567,16 +600,15 @@ function render(mine) {
   $("headline").textContent = headline;
   // Seats per shade, in the legend's own words.
   const wanted = mine.settings.competitive_seats;
-  const goal = wanted === null ? "" : ` (goal: ${wanted} under ${points(mine.settings.competitive_margin)})`;
-  const ranges = bands(cut);
+  const goal = wanted === null ? "" : ` (goal: ${wanted} ${rangeText(mine.settings.competitive_range)})`;
   const side = (party) =>
-    ranges
+    bands(cut, party)
       .map((r, i) => r && `${stands.filter((s) => s.party === party && s.shade === i).length} by ${r}`)
       .filter((part) => part)
       .join(", ");
   $("breakdown").textContent =
     `Democratic seats: ${side("D")}. Republican seats: ${side("R")}.` +
-    (cut.competitive > 0 ? ` Competitive: ${stands.filter((s) => s.competitive).length}${goal}.` : "");
+    (cut.competitive ? ` Competitive: ${stands.filter((s) => s.competitive).length}${goal}.` : "");
 
   // Districts.
   const ideal = districts.reduce((s, d) => s + d.population, 0) / districts.length;
@@ -673,8 +705,9 @@ $("election").addEventListener("change", () => {
   refresh();
 });
 // The shading follows these two fields as they are typed, with no new search.
-for (const id of ["margin", "competitive"]) {
+for (const id of ["margin", "competitive-from", "competitive-to"]) {
   $(id).addEventListener("input", () => {
+    $("competitive-to").setCustomValidity("");
     drawLegend();
     refresh();
   });

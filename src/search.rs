@@ -37,7 +37,7 @@ pub struct SearchConfig {
     /// Number of districts that should be competitive, if set.
     pub competitive_target: Option<usize>,
     /// Winner-minus-loser gap below which a seat counts as competitive.
-    pub competitive_margin: f64,
+    pub competitive_range: (f64, f64),
     /// Recombination steps per chain.
     pub steps: u64,
     pub chains: usize,
@@ -81,7 +81,7 @@ pub fn scorer(g: &Graph, cfg: &SearchConfig) -> Scorer {
         .with_seat_target(cfg.seat_target)
         .with_seat_margin(cfg.seat_margin)
         .with_unsafe_shape(cfg.unsafe_shape)
-        .with_competitive(cfg.competitive_target, cfg.competitive_margin)
+        .with_competitive(cfg.competitive_target, cfg.competitive_range)
 }
 
 /// A starting plan that is hard to build, kept so that the baseline walks
